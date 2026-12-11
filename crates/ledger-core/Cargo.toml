@@ -1,0 +1,24 @@
+[package]
+name = "ledger-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+description = "Append-only, zero-copy memory-mapped SBE event store for deterministic nanosecond replay."
+
+[lib]
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[dependencies]
+crc32c.workspace = true
+memmap2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+criterion = "0.5"
+tempfile = "3.14"
+
+[[bench]]
+name = "sbe_throughput"
+harness = false

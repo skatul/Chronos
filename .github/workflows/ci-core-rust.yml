@@ -1,0 +1,73 @@
+name: Core Rust CI (Safety, Licenses, Hooks & Benchmarks)
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  fmt-clippy-test-bench:
+    name: Format, Clippy, Tests & Benchmark Build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+      - run: cargo bench --workspace --no-run
+
+  license-and-hooks-check:
+    name: SPDX Headers, cargo-deny & Git Hooks Validation
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify Apache-2.0 LICENSE and community docs exist
+        run: |
+          test -f LICENSE
+          test -f README.md
+          test -f CONTRIBUTING.md
+          test -f CODE_OF_CONDUCT.md
+          test -f GOVERNANCE.md
+      - name: Verify SPDX headers on all source files
+        run: |
+          for f in $(find crates clients -type f \( -name '*.rs' -o -name '*.c' -o -name '*.h' -o -name '*.hpp' -o -name '*.py' -o -name '*.go' -o -name '*.java' \)); do
+            head -n 5 "$f" | grep -q "SPDX-License-Identifier: Apache-2.0" || {
+              echo "Missing Apache-2.0 SPDX header in $f"
+              exit 1
+            }
+          done
+      - name: Lint git hooks with shellcheck
+        run: shellcheck .githooks/pre-commit .githooks/pre-push scripts/install-hooks.sh
+      - name: Run cargo-deny license & advisory gate
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories licenses bans sources
+
+  miri-ub-check:
+    name: Miri Undefined Behavior Verification
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri
+      - run: cargo +nightly miri test -p ledger-core --lib
+
+  sanitizers:
+    name: AddressSanitizer & LeakSanitizer
+    runs-on: ubuntu-24.04
+    env:
+      RUSTFLAGS: "-Zsanitizer=address"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - run: cargo +nightly test -p ledger-core --target x86_64-unknown-linux-gnu

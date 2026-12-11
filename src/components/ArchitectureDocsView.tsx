@@ -11,10 +11,12 @@ const DOC_ARTIFACT_IDS = [
   'rust-lib',
   'rust-sbe',
   'rust-mmap',
+  'rust-replay',
   'rust-ffi',
   'rust-bench',
   'c-abi-header',
   'sbe-xml',
+  'doc-adr-001',
   'doc-runbook',
 ];
 

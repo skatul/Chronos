@@ -6,20 +6,20 @@ type PlaybookFilter = 'all' | 'playbooks' | 'licensing' | 'hooks';
 
 const PLAYBOOK_CONTROLS = [
   {
-    title: 'Dual Apache-2.0 OR MIT License',
-    detail: 'Permissive Rust standard with Apache-2.0 patent grant so any team can deploy in real-time production.',
+    title: 'Apache License 2.0',
+    detail: 'Permissive open-source license with patent protection so any team can adopt and contribute safely.',
   },
   {
-    title: 'cargo-deny & SPDX Gate',
-    detail: 'Blocks GPL/copyleft transitive crates and verifies SPDX headers on every pull request.',
+    title: 'Community Governance & RFCs',
+    detail: 'Open CONTRIBUTING, CODE_OF_CONDUCT, GOVERNANCE, and RFC templates managed by community maintainers.',
   },
   {
-    title: 'Pre-Commit & Pre-Push Hooks',
-    detail: 'Enforces rustfmt, Clippy pedantic, SPDX headers, tests, and Criterion bench builds locally.',
+    title: 'Multi-Arch Build & Release',
+    detail: 'Builds Linux x86_64/ARM64 + macOS binaries, SHA256 checksums, SBOM, SLSA L3, and crates.io releases.',
   },
   {
-    title: 'Miri, ASan & SLSA L3 Release',
-    detail: 'Runs UB checks on every PR and publishes signed crates.io + CycloneDX SBOM releases.',
+    title: 'Pre-Commit & CI Safety Gates',
+    detail: 'Enforces rustfmt, Clippy pedantic, Miri UB checks, ASan, cargo-deny, and Apache-2.0 SPDX headers.',
   },
 ];
 
@@ -38,7 +38,7 @@ export const PlaybooksView: React.FC = () => {
     return base.filter((a) => a.category === filter);
   }, [filter]);
 
-  const [selectedId, setSelectedId] = useState<string>('license-apache');
+  const [selectedId, setSelectedId] = useState<string>('readme');
   const active =
     playbookArtifacts.find((a) => a.id === selectedId) ?? playbookArtifacts[0];
 
@@ -47,16 +47,17 @@ export const PlaybooksView: React.FC = () => {
       <section className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 border-b border-slate-800/80 pb-6">
         <div className="space-y-2 max-w-2xl">
           <div className="flex items-center gap-2 text-xs text-slate-400">
-            <span>Open-Source Licensing · Git Hooks · GitHub Actions</span>
+            <span>Community Governance · Apache-2.0 · Release Pipelines</span>
             <span aria-hidden="true">·</span>
-            <span className="font-mono">Apache-2.0 OR MIT</span>
+            <span className="font-mono">Contributions Welcome</span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-display font-bold tracking-tight text-slate-50 text-balance">
-            Open-Source Licensing, Hooks & GitHub CI Playbooks
+            Community Governance, Apache-2.0 & Release Pipelines
           </h1>
           <p className="text-sm text-slate-300 leading-relaxed">
-            Production-ready dual permissive licensing, automated local Git hooks, cargo-deny
-            supply-chain policies, and Rust CI/CD workflows included in the exportable repository.
+            Community-managed open-source governance, Apache License 2.0, local Git hooks, and
+            multi-architecture GitHub Actions build and versioned release pipelines stored directly
+            in the Rust repository.
           </p>
         </div>
 
@@ -68,9 +69,9 @@ export const PlaybooksView: React.FC = () => {
           {(
             [
               { id: 'all', label: 'All Files' },
-              { id: 'licensing', label: 'Licensing' },
+              { id: 'licensing', label: 'Community & License' },
               { id: 'hooks', label: 'Git Hooks' },
-              { id: 'playbooks', label: 'GitHub Actions' },
+              { id: 'playbooks', label: 'CI & Releases' },
             ] as const
           ).map((tab) => {
             const isTabActive = filter === tab.id;
@@ -108,7 +109,7 @@ export const PlaybooksView: React.FC = () => {
         <aside className="lg:col-span-4 bg-[#111827] border border-slate-800 rounded-lg overflow-hidden">
           <div className="px-4 py-3 border-b border-slate-800 bg-[#0F1624] flex items-center justify-between">
             <h2 className="text-sm font-display font-semibold text-slate-100">
-              Licenses, Hooks & Workflows
+              Community, Hooks & Workflows
             </h2>
             <span className="text-xs font-mono text-slate-400 tabular-nums">
               {playbookArtifacts.length} files

@@ -276,17 +276,26 @@ export function runAllLedgerTests(): TestCaseResult[] {
 
   runCase(
     'TC-11',
-    'Open-source dual license (Apache-2.0 OR MIT), hooks & SPDX audit',
+    'Apache-2.0 LICENSE, community governance, hooks & SPDX audit',
     'Integrity',
     () => {
-      const hasApache = REPO_ARTIFACTS.some((a) => a.path === 'LICENSE-APACHE');
-      const hasMit = REPO_ARTIFACTS.some((a) => a.path === 'LICENSE-MIT');
-      const hasDeny = REPO_ARTIFACTS.some((a) => a.path === 'deny.toml');
-      const hasPreCommit = REPO_ARTIFACTS.some((a) => a.path === '.githooks/pre-commit');
-      const hasPrePush = REPO_ARTIFACTS.some((a) => a.path === '.githooks/pre-push');
-      assert(hasApache && hasMit, 'Missing LICENSE-APACHE or LICENSE-MIT');
-      assert(hasDeny, 'Missing cargo-deny policy deny.toml');
-      assert(hasPreCommit && hasPrePush, 'Missing .githooks pre-commit/pre-push');
+      const requiredPaths = [
+        'LICENSE',
+        'README.md',
+        'CONTRIBUTING.md',
+        'CODE_OF_CONDUCT.md',
+        'GOVERNANCE.md',
+        'deny.toml',
+        '.githooks/pre-commit',
+        '.githooks/pre-push',
+        '.github/workflows/release.yml',
+      ];
+      for (const req of requiredPaths) {
+        assert(
+          REPO_ARTIFACTS.some((a) => a.path === req),
+          `Missing required repository file: ${req}`,
+        );
+      }
 
       const codeExts = ['.rs', '.c', '.h', '.hpp', '.py', '.go', '.java', '.sh'];
       const sourceFiles = REPO_ARTIFACTS.filter(
@@ -296,11 +305,11 @@ export function runAllLedgerTests(): TestCaseResult[] {
       );
       for (const file of sourceFiles) {
         assert(
-          file.content.includes('SPDX-License-Identifier: Apache-2.0 OR MIT'),
-          `Missing SPDX header in ${file.path}`,
+          file.content.includes('SPDX-License-Identifier: Apache-2.0'),
+          `Missing Apache-2.0 SPDX header in ${file.path}`,
         );
       }
-      return `Verified Apache-2.0 OR MIT, deny.toml, Git hooks, and SPDX across ${sourceFiles.length} source files`;
+      return `Verified Apache-2.0 LICENSE, README, community docs, release pipeline & SPDX across ${sourceFiles.length} source files`;
     },
   );
 

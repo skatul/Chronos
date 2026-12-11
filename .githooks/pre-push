@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+set -euo pipefail
+
+echo "[pre-push] Running workspace unit & integration tests..."
+cargo test --workspace --locked
+
+echo "[pre-push] Verifying Criterion benchmarks compile..."
+cargo bench --workspace --no-run
+
+if command -v cargo-deny >/dev/null 2>&1; then
+  echo "[pre-push] Auditing dependencies and Apache-2.0 compatibility..."
+  cargo deny check advisories licenses bans sources
+else
+  echo "[pre-push] cargo-deny not installed locally (enforced in GitHub CI)."
+fi

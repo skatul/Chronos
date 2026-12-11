@@ -2,6 +2,11 @@ node_modules/
 build/
 dist/
 coverage/
+target/
+**/*.rs.bk
+*.seg
+*.idx
+*.snap
 .DS_Store
 *.log
 .env*

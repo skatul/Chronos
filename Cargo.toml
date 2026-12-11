@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/ledger-core",
+    "crates/chronos-cli",
+    "clients/rust",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/chronos-ledger/chronos-ledger"
+homepage = "https://github.com/chronos-ledger/chronos-ledger"
+readme = "README.md"
+keywords = ["hft", "sbe", "mmap", "deterministic-replay", "zero-copy"]
+categories = ["data-structures", "finance", "concurrency"]
+authors = ["Chronos Ledger Contributors"]
+
+[workspace.dependencies]
+crc32c = "0.6"
+memmap2 = "0.9"
+thiserror = "2.0"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = false
+
+[profile.bench]
+opt-level = 3
+lto = "fat"
+codegen-units = 1

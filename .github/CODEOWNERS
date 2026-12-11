@@ -1,0 +1,9 @@
+# Community Ownership & Review Gates
+*                                   @chronos-ledger/community-maintainers
+/crates/ledger-core/src/sbe.rs      @chronos-ledger/core-maintainers
+/crates/ledger-core/src/mmap_log.rs @chronos-ledger/core-maintainers
+/schemas/                           @chronos-ledger/core-maintainers
+/.github/                           @chronos-ledger/security-maintainers
+/.githooks/                         @chronos-ledger/security-maintainers
+/deny.toml                          @chronos-ledger/security-maintainers
+/LICENSE                            @chronos-ledger/core-maintainers
