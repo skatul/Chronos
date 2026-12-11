@@ -69,8 +69,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
     println!();
     println!("Inspect further with chronos-cli:");
-    println!("  cargo run -p chronos-cli -- inspect --segment {}", seg_path.display());
-    println!("  cargo run -p chronos-cli -- bisect  --segment {}", seg_path.display());
+    println!(
+        "  cargo run -p chronos-cli -- inspect --segment {}",
+        seg_path.display()
+    );
+    println!(
+        "  cargo run -p chronos-cli -- bisect  --segment {}",
+        seg_path.display()
+    );
 
     Ok(())
 }
