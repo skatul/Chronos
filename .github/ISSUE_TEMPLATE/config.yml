@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation & Quickstart
+    url: https://github.com/skatul/Chronos/blob/main/README.md
+    about: Start here for the 30-second quickstart, CLI usage, and polyglot code examples.
+  - name: Community Discussions & Questions
+    url: https://github.com/skatul/Chronos/discussions
+    about: Ask usage questions, share bare-metal benchmarks, or pitch SDK ideas.
+  - name: Security Vulnerability Reporting
+    url: https://github.com/skatul/Chronos/blob/main/SECURITY.md
+    about: Privately report memory-safety, mmap bounds, or CRC32C bypass issues.
