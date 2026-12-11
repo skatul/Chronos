@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { REPO_ARTIFACTS } from '../data/repoArtifacts';
 import { CodeViewer } from './CodeViewer';
+import { LanguageGuideView } from './LanguageGuideView';
 
 const DOC_ARTIFACT_IDS = [
   'doc-arch',
@@ -27,26 +28,80 @@ const CACHE_LINE_SLOTS = [
 ];
 
 export const ArchitectureDocsView: React.FC = () => {
+  const [subTab, setSubTab] = useState<'spec' | 'language'>('spec');
   const artifacts = REPO_ARTIFACTS.filter((a) => DOC_ARTIFACT_IDS.includes(a.id));
   const [selectedId, setSelectedId] = useState<string>(artifacts[0]?.id ?? 'doc-arch');
   const activeArtifact = artifacts.find((a) => a.id === selectedId) ?? artifacts[0];
 
+  if (subTab === 'language') {
+    return (
+      <div>
+        <div className="max-w-[1440px] mx-auto px-6 pt-6 flex justify-end">
+          <div
+            className="inline-flex items-center gap-1 p-1 bg-[#111827] border border-slate-800 rounded-lg"
+            role="group"
+            aria-label="Architecture view switcher"
+          >
+            <button
+              type="button"
+              onClick={() => setSubTab('spec')}
+              className="px-3 py-1.5 text-xs font-medium rounded-md text-slate-300 hover:text-white hover:bg-slate-800/70 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Memory-Mapped Spec
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('language')}
+              className="px-3 py-1.5 text-xs font-medium rounded-md bg-blue-600 text-white whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Language Selection
+            </button>
+          </div>
+        </div>
+        <LanguageGuideView />
+      </div>
+    );
+  }
+
   return (
     <div className="max-w-[1440px] mx-auto px-6 py-6 space-y-6">
-      <section className="border-b border-slate-800/80 pb-6 space-y-2">
-        <div className="flex items-center gap-2 text-xs text-slate-400">
-          <span>Architecture & Binary Specification</span>
-          <span aria-hidden="true">·</span>
-          <span className="font-mono">MAP_SHARED + MAP_HUGETLB</span>
+      <section className="flex flex-col lg:flex-row lg:items-end justify-between gap-6 border-b border-slate-800/80 pb-6">
+        <div className="space-y-2 max-w-3xl">
+          <div className="flex items-center gap-2 text-xs text-slate-400">
+            <span>Architecture & Binary Specification</span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono">MAP_SHARED + MAP_HUGETLB</span>
+          </div>
+          <h1 className="text-2xl sm:text-3xl font-display font-bold tracking-tight text-slate-50 text-balance">
+            Memory-Mapped SBE Segment Architecture
+          </h1>
+          <p className="text-sm text-slate-300 leading-relaxed">
+            Every market data packet, strategy order, execution report, and panic invariant shares a
+            single monotonic 64-byte cache-line aligned memory track—eliminating raw UDP PCAP
+            parsing and thread-scheduling drift.
+          </p>
         </div>
-        <h1 className="text-2xl sm:text-3xl font-display font-bold tracking-tight text-slate-50 text-balance">
-          Memory-Mapped SBE Segment Architecture
-        </h1>
-        <p className="text-sm text-slate-300 max-w-3xl leading-relaxed">
-          Every market data packet, strategy order, execution report, and panic invariant shares a
-          single monotonic 64-byte cache-line aligned memory track—eliminating raw UDP PCAP parsing
-          and thread-scheduling drift.
-        </p>
+
+        <div
+          className="inline-flex items-center gap-1 p-1 bg-[#111827] border border-slate-800 rounded-lg shrink-0"
+          role="group"
+          aria-label="Architecture view switcher"
+        >
+          <button
+            type="button"
+            onClick={() => setSubTab('spec')}
+            className="px-3 py-1.5 text-xs font-medium rounded-md bg-blue-600 text-white whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Memory-Mapped Spec
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('language')}
+            className="px-3 py-1.5 text-xs font-medium rounded-md text-slate-300 hover:text-white hover:bg-slate-800/70 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Language Selection
+          </button>
+        </div>
       </section>
 
       {/* 64-Byte Cache-Line Binary Map */}

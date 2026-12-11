@@ -304,5 +304,26 @@ export function runAllLedgerTests(): TestCaseResult[] {
     },
   );
 
+  runCase(
+    'TC-12',
+    'Rust CLI crate, Makefile, Setup Guide & CHRNSBE1 binary export',
+    'Framing',
+    () => {
+      const hasCli = REPO_ARTIFACTS.some((a) => a.path === 'crates/chronos-cli/src/main.rs');
+      const hasMakefile = REPO_ARTIFACTS.some((a) => a.path === 'Makefile');
+      const hasSetup = REPO_ARTIFACTS.some((a) => a.path === 'docs/SETUP_AND_BUILD.md');
+      assert(hasCli && hasMakefile && hasSetup, 'Missing CLI, Makefile, or Setup guide');
+
+      const ledger = buildScenarioLedger('crossed-book-race');
+      const bin = ledger.exportBinarySegment();
+      const magic = new TextDecoder().decode(bin.subarray(0, 8));
+      assert(magic === 'CHRNSBE1', `Invalid exported magic: ${magic}`);
+      assert(bin.byteLength === FRAME_BYTES * (ledger.count + 1), 'Unexpected .seg byte size');
+      ledger.sealSegment();
+      assert(ledger.isSealed === true, 'Segment failed to seal read-only');
+      return `Verified CLI/Setup artifacts & CHRNSBE1 export (${bin.byteLength} bytes)`;
+    },
+  );
+
   return results;
 }

@@ -190,13 +190,28 @@ export class MmapSegmentLedger {
   private frameCount = 0;
   private capacityFrames: number;
   private maxInventoryLimit: number;
+  private sealed = false;
+  public readonly segmentName: string;
 
-  constructor(capacityFrames = 65536, maxInventoryLimit = 1000) {
+  constructor(capacityFrames = 65536, maxInventoryLimit = 1000, segmentName = '2026-12-10-0001.seg') {
     this.capacityFrames = capacityFrames;
     this.maxInventoryLimit = maxInventoryLimit;
+    this.segmentName = segmentName;
     this.buffer = new ArrayBuffer(capacityFrames * FRAME_BYTES);
     this.bytes = new Uint8Array(this.buffer);
     this.view = new DataView(this.buffer);
+  }
+
+  public get capacity(): number {
+    return this.capacityFrames;
+  }
+
+  public get isSealed(): boolean {
+    return this.sealed;
+  }
+
+  public sealSegment(): void {
+    this.sealed = true;
   }
 
   public get count(): number {
@@ -224,6 +239,9 @@ export class MmapSegmentLedger {
     auxB: number;
     flags?: number;
   }): number {
+    if (this.sealed) {
+      throw new Error(`Segment ${this.segmentName} is sealed read-only`);
+    }
     if (this.frameCount >= this.capacityFrames) {
       throw new Error(`Segment capacity exceeded (${this.capacityFrames} frames)`);
     }
@@ -272,6 +290,32 @@ export class MmapSegmentLedger {
     if (seqNum < 1 || seqNum > this.frameCount) return;
     const offset = (seqNum - 1) * FRAME_BYTES;
     this.bytes[offset + 40] ^= 0x01;
+  }
+
+  public verifyAllCrc(): { validCount: number; corruptSeqs: number[] } {
+    let validCount = 0;
+    const corruptSeqs: number[] = [];
+    for (let i = 0; i < this.frameCount; i++) {
+      const f = this.decodeFrameAt(i);
+      if (f.crcValid) validCount++;
+      else corruptSeqs.push(f.seqNum);
+    }
+    return { validCount, corruptSeqs };
+  }
+
+  /**
+   * Exports a binary-compatible CHRNSBE1 segment file (64B superblock + N*64B frames)
+   * readable directly by the Rust, C++23, Python, Go, and Java clients.
+   */
+  public exportBinarySegment(): Uint8Array {
+    const out = new Uint8Array(FRAME_BYTES + this.frameCount * FRAME_BYTES);
+    const view = new DataView(out.buffer);
+    const magic = new TextEncoder().encode('CHRNSBE1');
+    out.set(magic, 0);
+    view.setBigUint64(8, BigInt(this.capacityFrames), true);
+    view.setBigUint64(16, BigInt(this.frameCount), true);
+    out.set(this.bytes.subarray(0, this.frameCount * FRAME_BYTES), FRAME_BYTES);
+    return out;
   }
 
   public decodeFrameAt(indexZeroBased: number): DecodedFrame {

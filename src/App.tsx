@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { TopBar, NavSection } from './components/TopBar';
 import { ReplayWorkbench } from './components/ReplayWorkbench';
+import { ManagementCliView } from './components/ManagementCliView';
 import { ArchitectureDocsView } from './components/ArchitectureDocsView';
-import { LanguageGuideView } from './components/LanguageGuideView';
 import { ClientLibrariesView } from './components/ClientLibrariesView';
 import { PlaybooksView } from './components/PlaybooksView';
 import { REPO_ARTIFACTS } from './data/repoArtifacts';
@@ -44,8 +44,8 @@ export default function App() {
 
       <main className="flex-1 pb-12">
         {activeSection === 'replay' && <ReplayWorkbench />}
+        {activeSection === 'manage' && <ManagementCliView />}
         {activeSection === 'architecture' && <ArchitectureDocsView />}
-        {activeSection === 'language' && <LanguageGuideView />}
         {activeSection === 'clients' && <ClientLibrariesView />}
         {activeSection === 'playbooks' && <PlaybooksView />}
       </main>

@@ -1,7 +1,7 @@
 import React from 'react';
 import { Download } from 'lucide-react';
 
-export type NavSection = 'replay' | 'architecture' | 'language' | 'clients' | 'playbooks';
+export type NavSection = 'replay' | 'manage' | 'architecture' | 'clients' | 'playbooks';
 
 interface TopBarProps {
   activeSection: NavSection;
@@ -11,8 +11,8 @@ interface TopBarProps {
 
 const NAV_ITEMS: { id: NavSection; label: string }[] = [
   { id: 'replay', label: 'Replay' },
+  { id: 'manage', label: 'Manage' },
   { id: 'architecture', label: 'Architecture' },
-  { id: 'language', label: 'Language' },
   { id: 'clients', label: 'Clients' },
   { id: 'playbooks', label: 'Playbooks' },
 ];
