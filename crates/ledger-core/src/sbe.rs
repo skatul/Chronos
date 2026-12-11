@@ -82,14 +82,14 @@ impl LedgerFrame {
         frame
     }
 
-    #[inline(always)]
+    #[inline]
     #[must_use]
     pub fn as_bytes(&self) -> &[u8; 64] {
         // SAFETY: LedgerFrame is #[repr(C, align(64))] with zero uninitialized padding bytes.
         unsafe { &*core::ptr::from_ref(self).cast::<[u8; 64]>() }
     }
 
-    #[inline(always)]
+    #[inline]
     #[must_use]
     pub fn compute_crc32c(&self) -> u32 {
         let bytes = self.as_bytes();
@@ -97,7 +97,7 @@ impl LedgerFrame {
         crc32c::crc32c_append(head, &bytes[24..64])
     }
 
-    #[inline(always)]
+    #[inline]
     #[must_use]
     pub fn verify_crc(&self) -> bool {
         self.crc32c == self.compute_crc32c()

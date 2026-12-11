@@ -13,7 +13,7 @@ pub struct ChronosReaderHandle {
 
 /// # Safety
 /// `path_utf8` must be a valid NUL-terminated UTF-8 C string pointer.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn chronos_reader_open(path_utf8: *const c_char) -> *mut ChronosReaderHandle {
     if path_utf8.is_null() {
         return std::ptr::null_mut();
@@ -30,7 +30,7 @@ pub unsafe extern "C" fn chronos_reader_open(path_utf8: *const c_char) -> *mut C
 
 /// # Safety
 /// `handle` must be null or a valid pointer returned by `chronos_reader_open`.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn chronos_reader_committed_seq(handle: *const ChronosReaderHandle) -> u64 {
     if handle.is_null() {
         return 0;
@@ -41,7 +41,7 @@ pub unsafe extern "C" fn chronos_reader_committed_seq(handle: *const ChronosRead
 
 /// # Safety
 /// `handle` must be null or a valid pointer returned by `chronos_reader_open`.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn chronos_reader_frame_ptr(
     handle: *const ChronosReaderHandle,
     seq: u64,
@@ -58,7 +58,7 @@ pub unsafe extern "C" fn chronos_reader_frame_ptr(
 
 /// # Safety
 /// `handle` must only be passed once to `chronos_reader_close`.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn chronos_reader_close(handle: *mut ChronosReaderHandle) {
     if !handle.is_null() {
         // SAFETY: Reclaims Box allocation created in chronos_reader_open.

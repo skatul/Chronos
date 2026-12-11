@@ -6,7 +6,11 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 #[derive(Parser)]
-#[command(name = "chronos-cli", version, about = "Chronos Ledger Management & Replay CLI")]
+#[command(
+    name = "chronos-cli",
+    version,
+    about = "Chronos Management & Replay CLI"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -52,7 +56,7 @@ enum Commands {
         #[arg(long)]
         segment: PathBuf,
     },
-    /// Check host OS hugepages, memlock limits, and Git hook configuration
+    /// Display host architecture and optional Linux hugepage information
     Doctor,
 }
 
@@ -128,10 +132,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let report = bisect_panic_cause(&reader, max_inventory)?;
             println!(
                 "Bisected {} frames -> {:?} ({} checks · digest=0x{:016x})",
-                report.total_frames,
-                report.minimal_seqs,
-                report.iterations,
-                report.reproduced_hash
+                report.total_frames, report.minimal_seqs, report.iterations, report.reproduced_hash
             );
         }
         Commands::Seal { segment } => {
@@ -142,13 +143,17 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
         Commands::Doctor => {
             println!("Chronos Host Diagnostics:");
-            println!("  ARCH: {} / OS: {}", std::env::consts::ARCH, std::env::consts::OS);
+            println!(
+                "  ARCH: {} / OS: {}",
+                std::env::consts::ARCH,
+                std::env::consts::OS
+            );
             if let Ok(hp) = std::fs::read_to_string("/proc/sys/vm/nr_hugepages") {
                 println!("  vm.nr_hugepages: {}", hp.trim());
             } else {
                 println!("  vm.nr_hugepages: N/A (non-Linux host)");
             }
-            println!("  Recommended: ./scripts/install-hooks.sh && ulimit -l unlimited");
+            println!("  File-backed mmap is used; Chronos does not enable hugepages or mlock.");
         }
     }
     Ok(())

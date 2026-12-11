@@ -1,6 +1,6 @@
 {
-  "name": "Chronos Ledger",
-  "description": "Zero-copy memory-mapped SBE event store and deterministic time-travel replay workbench for algorithmic trading systems.",
+  "name": "Chronos",
+  "description": "Rust memory-mapped SBE event store and deterministic replay engine for low-latency trading systems.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

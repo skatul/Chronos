@@ -3,7 +3,7 @@
 
 setup: hooks
 	rustup component add rustfmt clippy rust-src
-	cargo install cargo-deny --locked || true
+	cargo install cargo-deny --locked
 
 hooks:
 	./scripts/install-hooks.sh
@@ -18,11 +18,11 @@ test:
 	cargo test --workspace --locked
 
 bench:
-	cargo bench -p ledger-core
+	cargo bench --locked -p ledger-core --bench sbe_throughput
 
 lint:
 	cargo fmt --all -- --check
-	cargo clippy --workspace --all-targets -- -D warnings
+	cargo clippy --locked --workspace --all-targets -- -D warnings
 
 license-check:
 	cargo deny check advisories licenses bans sources

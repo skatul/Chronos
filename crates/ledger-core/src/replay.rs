@@ -136,6 +136,12 @@ impl ReplayState {
     }
 }
 
+/// Replay the requested ledger sequences into deterministic state.
+///
+/// # Errors
+///
+/// Returns an error when a requested sequence is outside the segment's committed
+/// range or when an error other than a checksum failure prevents reading it.
 pub fn replay_indices(
     reader: &MmapLedgerReader,
     indices: &[u64],
@@ -174,6 +180,10 @@ pub struct BisectionReport {
 }
 
 /// Delta-debugging (ddmin) causal packet minimizer over memory-mapped SBE frames.
+///
+/// # Errors
+///
+/// Returns an error if reading any candidate frame fails.
 pub fn bisect_panic_cause(
     reader: &MmapLedgerReader,
     max_inventory: i64,
@@ -215,14 +225,15 @@ pub fn bisect_panic_cause(
                 let res = replay_indices(reader, &complement, max_inventory)?;
                 if res.panicked && res.panic_code == target_code {
                     candidate = complement;
-                    n = n.saturating_sub(1).max(2);
                     reduced = true;
                     break;
                 }
             }
         }
 
-        if !reduced {
+        if reduced {
+            n = n.saturating_sub(1).max(2);
+        } else {
             if n >= candidate.len() {
                 break;
             }

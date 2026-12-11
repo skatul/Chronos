@@ -1,3 +1,3 @@
-module github.com/chronos-ledger/chronos-ledger/clients/go
+module github.com/skatul/chronos/clients/go
 
 go 1.23

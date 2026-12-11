@@ -76,12 +76,17 @@ impl ReplayCursor {
         })
     }
 
-    pub fn seek_sequence(&mut self, target_seq: u64) -> Result<DeterministicBookState, LedgerError> {
+    pub fn seek_sequence(
+        &mut self,
+        target_seq: u64,
+    ) -> Result<DeterministicBookState, LedgerError> {
         let (start_seq, mut state) = self
             .checkpoints
             .range(..=target_seq)
             .next_back()
-            .map_or((0, DeterministicBookState::default()), |(k, v)| (*k, v.clone()));
+            .map_or((0, DeterministicBookState::default()), |(k, v)| {
+                (*k, v.clone())
+            });
 
         for seq in (start_seq + 1)..=target_seq {
             let frame = self.reader.frame_at(seq)?;

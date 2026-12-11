@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Chronos Ledger — Append-only, zero-copy memory-mapped SBE event store
+//! Chronos — Append-only, zero-copy memory-mapped SBE event store
 //! for deterministic nanosecond-resolution replay.
 
 #![deny(unsafe_op_in_unsafe_fn)]

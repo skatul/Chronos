@@ -1,6 +1,6 @@
-# Chronos Ledger Community Governance
+# Chronos Community Governance
 
-Chronos Ledger is an open, community-governed project under the Apache License 2.0. No single vendor controls the roadmap or release cadence.
+Chronos is an open, community-governed project under the Apache License 2.0. No single vendor controls the roadmap or release cadence.
 
 ## Roles
 1. **Contributors**: Anyone submitting pull requests, bug reports, benchmarks, or documentation improvements.

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Chronos Ledger Python Zero-Copy Client (mmap + memoryview)."""
+"""Chronos Python zero-copy client (mmap + memoryview)."""
 
 from __future__ import annotations
 

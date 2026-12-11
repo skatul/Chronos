@@ -13,7 +13,7 @@ permissions:
 jobs:
   fmt-clippy-test-bench:
     name: Format, Clippy, Tests & Benchmark Build
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CHRONOS_CI_RUNNER || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -21,9 +21,9 @@ jobs:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
-      - run: cargo bench --workspace --no-run
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+      - run: cargo bench --locked --workspace --no-run
 
   license-and-hooks-check:
     name: SPDX Headers, cargo-deny & Git Hooks Validation
@@ -45,6 +45,12 @@ jobs:
               exit 1
             }
           done
+      - name: Ensure TypeScript sources are absent
+        run: |
+          if find . -path './.git' -prune -o -type f \( -name '*.ts' -o -name '*.tsx' -o -name '*.mts' -o -name '*.cts' -o -name 'package.json' -o -name 'tsconfig.json' -o -name 'vite.config.*' \) -print -quit | grep -q .; then
+            echo "TypeScript source or frontend build tooling found; Chronos no longer uses TypeScript."
+            exit 1
+          fi
       - name: Lint git hooks with shellcheck
         run: shellcheck .githooks/pre-commit .githooks/pre-push scripts/install-hooks.sh
       - name: Run cargo-deny license & advisory gate
@@ -60,7 +66,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@nightly
         with:
           components: miri
-      - run: cargo +nightly miri test -p ledger-core --lib
+      - run: cargo +nightly miri test --locked -p ledger-core --lib
 
   sanitizers:
     name: AddressSanitizer & LeakSanitizer
@@ -70,4 +76,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
-      - run: cargo +nightly test -p ledger-core --target x86_64-unknown-linux-gnu
+      - run: cargo +nightly test --locked -p ledger-core --target x86_64-unknown-linux-gnu

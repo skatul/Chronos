@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <fcntl.h>
@@ -14,7 +16,7 @@
 
 namespace chronos {
 
-struct alignas(64) SbeMessageHeader {
+struct SbeMessageHeader {
     uint16_t block_length;
     uint16_t template_id;
     uint16_t schema_id;
@@ -31,6 +33,9 @@ struct SbeFixedPayload {
     int32_t  aux_a;
     int32_t  aux_b;
 };
+
+static_assert(sizeof(SbeMessageHeader) == 8);
+static_assert(sizeof(SbeFixedPayload) == 32);
 
 struct alignas(64) LedgerFrame {
     uint64_t         seq_num;

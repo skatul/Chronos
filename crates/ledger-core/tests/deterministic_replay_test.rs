@@ -17,7 +17,11 @@ fn test_deterministic_zero_copy_replay_and_crc_fault() {
                     1_765_428_600_000_000_000 + i * 150,
                     SbeTemplateId::MarketDataIncrementalRefresh,
                     SbeFixedPayload {
-                        price_mantissa: 1_384_800 + (i as i64 % 5) * 100,
+                        price_mantissa: if i % 2 == 0 {
+                            1_384_000 + (i as i64 % 5) * 100
+                        } else {
+                            1_385_000 + (i as i64 % 5) * 100
+                        },
                         qty: 500,
                         side: (i % 2) as u8,
                         action_or_type: 0,
@@ -84,7 +88,7 @@ fn test_delta_debugging_bisects_crossed_book_panic() {
 
         add_md(0, 1_384_800, 600);
         add_md(0, 1_384_600, 1200);
-        add_md(1, 1_385_100, 500);
+        add_md(1, 1_385_300, 500);
         add_md(0, 1_385_200, 400); // Bid $138.52
         add_md(1, 1_384_800, 350); // Crossing Ask $138.48 -> Crossed book panic
         writer.flush_sync().unwrap();
@@ -94,4 +98,33 @@ fn test_delta_debugging_bisects_crossed_book_panic() {
     let report = bisect_panic_cause(&reader, 1000).unwrap();
     assert_eq!(report.panic_code, PanicCode::CrossedBookNegativeSpread);
     assert_eq!(report.minimal_seqs, vec![4, 5]);
+}
+
+#[test]
+fn test_reader_rejects_truncated_segment_and_oversized_capacity() {
+    let tmp = NamedTempFile::new().expect("temp segment");
+    let path = tmp.path().to_path_buf();
+
+    assert!(matches!(
+        MmapLedgerWriter::create(&path, u64::MAX),
+        Err(LedgerError::CapacityTooLarge(u64::MAX))
+    ));
+
+    let writer = MmapLedgerWriter::create(&path, 1).unwrap();
+    writer.flush_sync().unwrap();
+    drop(writer);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(64)
+        .unwrap();
+
+    assert!(matches!(
+        MmapLedgerReader::open(&path),
+        Err(LedgerError::TruncatedSegment {
+            expected: 128,
+            actual: 64
+        })
+    ));
 }

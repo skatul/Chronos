@@ -9,13 +9,13 @@ members = [
 [workspace.package]
 version = "1.0.0"
 edition = "2024"
+rust-version = "1.87"
 license = "Apache-2.0"
-repository = "https://github.com/chronos-ledger/chronos-ledger"
-homepage = "https://github.com/chronos-ledger/chronos-ledger"
+repository = "https://github.com/skatul/Chronos"
 readme = "README.md"
 keywords = ["hft", "sbe", "mmap", "deterministic-replay", "zero-copy"]
 categories = ["data-structures", "finance", "concurrency"]
-authors = ["Chronos Ledger Contributors"]
+authors = ["Chronos Contributors"]
 
 [workspace.dependencies]
 crc32c = "0.6"

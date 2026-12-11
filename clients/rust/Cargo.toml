@@ -4,7 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Zero-copy deterministic ReplayCursor client for Chronos Ledger."
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+authors.workspace = true
+description = "Zero-copy deterministic ReplayCursor client for Chronos."
 
 [dependencies]
 ledger-core = { path = "../../crates/ledger-core" }

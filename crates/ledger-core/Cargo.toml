@@ -2,9 +2,13 @@
 name = "ledger-core"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 readme = "../../README.md"
+keywords.workspace = true
+categories.workspace = true
+authors.workspace = true
 description = "Append-only, zero-copy memory-mapped SBE event store for deterministic nanosecond replay."
 
 [lib]

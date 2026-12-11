@@ -1,0 +1,27 @@
+name: Chronos Performance Benchmarks
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  criterion:
+    name: Criterion (${{ vars.CHRONOS_PERF_RUNNER || 'ubuntu-24.04' }})
+    runs-on: ${{ vars.CHRONOS_PERF_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run append and replay benchmarks
+        run: cargo bench --locked -p ledger-core --bench sbe_throughput
+      - name: Upload Criterion report
+        uses: actions/upload-artifact@v4
+        with:
+          name: criterion-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}
+          path: target/criterion
+          if-no-files-found: error

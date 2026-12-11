@@ -1,6 +1,6 @@
-# Contributing to Chronos Ledger
+# Contributing to Chronos
 
-Thank you for helping build Chronos Ledger! This project is community-managed under the **Apache License 2.0**, and we welcome contributions from systems engineers, quant developers, and tooling maintainers.
+Thank you for helping build Chronos! This project is community-managed under the **Apache License 2.0**, and we welcome contributions from systems engineers, quant developers, and tooling maintainers.
 
 ## Getting Started
 1. Fork the repository and clone your fork locally.
