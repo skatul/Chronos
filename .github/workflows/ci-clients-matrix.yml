@@ -6,12 +6,25 @@ on:
   push:
     branches: [main]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
 jobs:
   cpp23:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: g++ -std=c++23 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -Iclients/cpp/include clients/cpp/tests/test_chronos_ledger.cpp -o test_cpp && ./test_cpp
+      - run: |
+          g++ -std=c++23 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -Iclients/cpp/include clients/cpp/tests/test_chronos_ledger.cpp -o /tmp/test_cpp
+          /tmp/test_cpp
+      - name: Validate C11 ABI header compiles in C11 and C++23 modes
+        run: |
+          gcc -std=c11 -Wall -Wextra -Werror -x c -c crates/ledger-core/include/chronos_ledger.h -o /tmp/abi_c11.o
+          g++ -std=c++23 -Wall -Wextra -Werror -x c++ -c crates/ledger-core/include/chronos_ledger.h -o /tmp/abi_cpp23.o
 
   python:
     runs-on: ubuntu-24.04
@@ -41,5 +54,5 @@ jobs:
           java-version: "21"
       - run: |
           mkdir -p /tmp/java-build
-          javac -d /tmp/java-build clients/java/src/main/java/io/chronos/LedgerReader.java
-          echo "Compiled Java 21 FFM MemorySegment client cleanly."
+          javac -d /tmp/java-build clients/java/src/main/java/io/chronos/LedgerReader.java clients/java/src/test/java/io/chronos/LedgerReaderSelfTest.java
+          java -ea -cp /tmp/java-build io.chronos.LedgerReaderSelfTest

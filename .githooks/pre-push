@@ -2,11 +2,24 @@
 # SPDX-License-Identifier: Apache-2.0
 set -euo pipefail
 
+while IFS=' ' read -r _local_ref _local_sha remote_ref _remote_sha; do
+  if [ "$remote_ref" = "refs/heads/main" ] || [ "$remote_ref" = "refs/heads/master" ]; then
+    echo "ERROR: Direct pushes to '$remote_ref' are blocked."
+    echo "Push to a feature branch and merge via Pull Request once all CI checks pass."
+    exit 1
+  fi
+done
+
+lock_args=()
+if [ -f "Cargo.lock" ]; then
+  lock_args=(--locked)
+fi
+
 echo "[pre-push] Running workspace unit & integration tests..."
-cargo test --workspace --locked
+cargo test "${lock_args[@]}" --workspace
 
 echo "[pre-push] Verifying Criterion benchmarks compile..."
-cargo bench --workspace --no-run
+cargo bench "${lock_args[@]}" --workspace --no-run
 
 if command -v cargo-deny >/dev/null 2>&1; then
   echo "[pre-push] Auditing dependencies and Apache-2.0 compatibility..."

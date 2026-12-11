@@ -6,9 +6,12 @@ on:
   push:
     branches: [main]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
-  security-events: write
 
 jobs:
   fmt-clippy-test-bench:
@@ -20,6 +23,8 @@ jobs:
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
+      - name: Ensure lockfile present for deterministic resolution
+        run: test -f Cargo.lock || cargo generate-lockfile
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
@@ -30,6 +35,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
       - name: Verify Apache-2.0 LICENSE and community docs exist
         run: |
           test -f LICENSE
@@ -37,22 +43,26 @@ jobs:
           test -f CONTRIBUTING.md
           test -f CODE_OF_CONDUCT.md
           test -f GOVERNANCE.md
+          test -f SECURITY.md
+          test -f .github/rulesets/main-branch-protection.json
       - name: Verify SPDX headers on all source files
         run: |
-          for f in $(find crates clients -type f \( -name '*.rs' -o -name '*.c' -o -name '*.h' -o -name '*.hpp' -o -name '*.py' -o -name '*.go' -o -name '*.java' \)); do
-            head -n 5 "$f" | grep -q "SPDX-License-Identifier: Apache-2.0" || {
+          while IFS= read -r f; do
+            if ! head -n 5 "$f" | grep -q "SPDX-License-Identifier: Apache-2.0"; then
               echo "Missing Apache-2.0 SPDX header in $f"
               exit 1
-            }
-          done
+            fi
+          done < <(find crates clients scripts -type f \( -name '*.rs' -o -name '*.c' -o -name '*.h' -o -name '*.hpp' -o -name '*.py' -o -name '*.go' -o -name '*.java' -o -name '*.sh' \))
       - name: Ensure TypeScript sources are absent
         run: |
           if find . -path './.git' -prune -o -type f \( -name '*.ts' -o -name '*.tsx' -o -name '*.mts' -o -name '*.cts' -o -name 'package.json' -o -name 'tsconfig.json' -o -name 'vite.config.*' \) -print -quit | grep -q .; then
-            echo "TypeScript source or frontend build tooling found; Chronos no longer uses TypeScript."
+            echo "TypeScript source or frontend build tooling found; Chronos is pure Rust + polyglot clients."
             exit 1
           fi
-      - name: Lint git hooks with shellcheck
-        run: shellcheck .githooks/pre-commit .githooks/pre-push scripts/install-hooks.sh
+      - name: Lint git hooks & scripts with shellcheck
+        run: shellcheck .githooks/pre-commit .githooks/commit-msg .githooks/pre-push scripts/install-hooks.sh
+      - name: Ensure lockfile exists for cargo-deny
+        run: test -f Cargo.lock || cargo generate-lockfile
       - name: Run cargo-deny license & advisory gate
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
@@ -65,7 +75,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
         with:
-          components: miri
+          components: miri, rust-src
+      - name: Ensure lockfile present
+        run: test -f Cargo.lock || cargo generate-lockfile
       - run: cargo +nightly miri test --locked -p ledger-core --lib
 
   sanitizers:
@@ -76,4 +88,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
-      - run: cargo +nightly test --locked -p ledger-core --target x86_64-unknown-linux-gnu
+      - name: Ensure lockfile present
+        run: test -f Cargo.lock || cargo generate-lockfile
+      - run: cargo +nightly test --locked -p ledger-core --lib --tests --target x86_64-unknown-linux-gnu

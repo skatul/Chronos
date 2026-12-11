@@ -1,0 +1,79 @@
+name: PR Governance & Safety Controls
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  pr-governance:
+    name: PR Title, DCO & Safety Audit
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Enforce Conventional Commit PR title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          if [[ ! "$PR_TITLE" =~ ^(feat|fix|perf|refactor|docs|test|build|ci|chore|revert)(\([a-z0-9._/-]+\))?(!)?:\ .+ ]]; then
+            echo "ERROR: PR title must follow Conventional Commits: '<type>(<scope>): <summary>'"
+            echo "Received: $PR_TITLE"
+            exit 1
+          fi
+      - name: Enforce DCO Signed-off-by on every PR commit
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          missing=0
+          while IFS= read -r sha; do
+            msg=$(git log -1 --format=%B "$sha")
+            if ! grep -qE '^Signed-off-by: .+ <.+@.+>$' <<< "$msg"; then
+              echo "ERROR: Commit $sha is missing a valid 'Signed-off-by: Name <email>' trailer (use git commit -s)."
+              missing=1
+            fi
+          done < <(git rev-list --no-merges "${BASE_SHA}..${HEAD_SHA}")
+          exit "$missing"
+      - name: Verify new unsafe blocks include SAFETY comments
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 - "$BASE_SHA" "$HEAD_SHA" <<'PY'
+          import subprocess, sys, re
+          base_sha, head_sha = sys.argv[1], sys.argv[2]
+          diff = subprocess.check_output(
+              ["git", "diff", "-U3", f"{base_sha}..{head_sha}", "--", "*.rs"],
+              text=True,
+          )
+          current_file = None
+          window = []
+          errors = 0
+          for line in diff.splitlines():
+              if line.startswith("+++ b/"):
+                  current_file = line[6:]
+                  window.clear()
+                  continue
+              if line.startswith("@@"):
+                  window.clear()
+                  continue
+              if line.startswith("-"):
+                  continue
+              window.append(line)
+              if len(window) > 6:
+                  window.pop(0)
+              if line.startswith("+") and not line.startswith("+++"):
+                  code = line[1:].lstrip()
+                  if re.search(r"\bunsafe\b", code) and not code.startswith("//") and "#[unsafe(" not in code:
+                      recent = "\n".join(window)
+                      if "SAFETY:" not in recent:
+                          print(f"ERROR: Added 'unsafe' in {current_file} without nearby '// SAFETY:' comment: {code}")
+                          errors += 1
+          sys.exit(errors)
+          PY

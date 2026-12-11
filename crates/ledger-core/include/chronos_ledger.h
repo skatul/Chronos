@@ -9,7 +9,7 @@
 extern "C" {
 #endif
 
-typedef struct __attribute__((aligned(64))) {
+typedef struct {
     uint16_t block_length;
     uint16_t template_id;
     uint16_t schema_id;
@@ -36,6 +36,16 @@ typedef struct __attribute__((aligned(64))) {
     chronos_sbe_header_t  sbe_header;
     chronos_sbe_payload_t payload;
 } chronos_ledger_frame_t;
+
+#if defined(__cplusplus)
+static_assert(sizeof(chronos_sbe_header_t) == 8, "SBE header must be 8 bytes");
+static_assert(sizeof(chronos_sbe_payload_t) == 32, "SBE payload must be 32 bytes");
+static_assert(sizeof(chronos_ledger_frame_t) == 64, "Ledger frame must be 64 bytes");
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(sizeof(chronos_sbe_header_t) == 8, "SBE header must be 8 bytes");
+_Static_assert(sizeof(chronos_sbe_payload_t) == 32, "SBE payload must be 32 bytes");
+_Static_assert(sizeof(chronos_ledger_frame_t) == 64, "Ledger frame must be 64 bytes");
+#endif
 
 typedef struct ChronosReaderHandle chronos_reader_t;
 

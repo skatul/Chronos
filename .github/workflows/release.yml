@@ -50,6 +50,8 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+      - name: Ensure lockfile present
+        run: test -f Cargo.lock || cargo generate-lockfile
       - run: cargo test --locked --workspace
       - run: cargo build --locked --release --workspace --target ${{ matrix.target }}
       - name: Package Release Tarball & SHA256
@@ -60,6 +62,9 @@ jobs:
           mkdir -p "dist/$PKG/bin" "dist/$PKG/lib" "dist/$PKG/include"
           cp "target/${{ matrix.target }}/release/chronos-cli" "dist/$PKG/bin/"
           cp "target/${{ matrix.target }}/release/libledger_core${{ matrix.ext }}" "dist/$PKG/lib/"
+          if [ -f "target/${{ matrix.target }}/release/libledger_core.a" ]; then
+            cp "target/${{ matrix.target }}/release/libledger_core.a" "dist/$PKG/lib/"
+          fi
           cp crates/ledger-core/include/chronos_ledger.h "dist/$PKG/include/"
           cp LICENSE README.md "dist/$PKG/"
           tar -C dist -czf "dist/${PKG}.tar.gz" "$PKG"

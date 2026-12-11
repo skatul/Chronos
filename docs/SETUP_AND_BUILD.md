@@ -12,20 +12,32 @@
 
 ## 2. Quick Start Build & Hook Installation
 ```bash
-# 1. Enable local pre-commit & pre-push quality/SPDX hooks
+# 1. Enable local pre-commit, commit-msg & pre-push branch/quality/SPDX hooks
 ./scripts/install-hooks.sh
 
-# 2. Build the Rust core library, C11 ABI shared object, and chronos-cli
+# 2. Generate Cargo.lock on first checkout if not yet committed
+make lock
+
+# 3. Build the Rust core library, C11 ABI shared object, and chronos-cli
 make build
 
-# 3. Install chronos-cli onto PATH
+# 4. Install chronos-cli onto PATH
 make cli
 
-# 4. Run Rust tests, lint, and dependency/license checks
+# 5. Run Rust tests, lint, and dependency/license checks
 make test && make lint && make license-check
 ```
 
-All Cargo build, test, and release commands use the checked-in `Cargo.lock` with `--locked` for reproducible dependency resolution.
+When `Cargo.lock` is checked into the repository, all Cargo build, test, benchmark, and release commands automatically enforce `--locked` for reproducible dependency resolution.
+
+### Repository Branch Protection (`main`)
+To block direct commits/pushes to `main` on GitHub and require all CI workflows to pass before merging PRs, apply the checked-in ruleset once as a repository administrator:
+
+```bash
+gh api repos/<owner>/<repo>/rulesets \
+  --method POST \
+  --input .github/rulesets/main-branch-protection.json
+```
 
 ## 3. Linux Host Information
 
@@ -38,15 +50,17 @@ chronos-cli doctor
 
 ## 4. Benchmarking for low-latency deployments
 
-The Criterion benchmarks measure a warmed single-frame append without `fsync` and zero-copy replay throughput. They do not establish append tail latency, durability latency, end-to-end strategy latency, or a production SLA. Benchmark the exact workload on the target hardware and kernel. For meaningful comparisons, use an otherwise idle bare-metal host, pin the process/IRQ affinity as appropriate, keep CPU frequency and power settings consistent, and record CPU, kernel, compiler, storage, and benchmark configuration alongside results.
+The Criterion benchmark suite (`crates/ledger-core/benches/sbe_throughput.rs`) exercises varied segment sizes (`1,000` to `2,000,000` frames), batch and warmed single-frame appends without `fsync`, zero-copy replay (CRC32C-verified and unchecked), multi-depth deterministic order-book replay (`10`, `100`, `1,000` levels), `O(log N)` nanosecond timestamp seeks, and delta-debugging panic bisection. They do not establish production SLAs or end-to-end strategy latency. Benchmark the exact workload on the target hardware and kernel, using an idle bare-metal host with consistent CPU frequency, power settings, and IRQ/process affinity.
 
 Run locally with:
 
 ```bash
 make bench
+# Or quick smoke pass:
+make bench-quick
 ```
 
-The `HFT Performance Benchmarks` workflow runs on demand and weekly. Set the repository Actions variable `CHRONOS_PERF_RUNNER` to a label assigned to a dedicated Linux benchmark runner to keep results off shared hosted VMs. If unset, it uses `ubuntu-24.04`; those results are suitable for smoke/comparison use only, not latency certification. Criterion output is uploaded as a workflow artifact.
+The `Chronos Performance Benchmarks` workflow runs a quick pass on Pull Requests to `main`, and runs the full varied-size suite on demand and weekly. Set the repository Actions variable `CHRONOS_PERF_RUNNER` to a label assigned to a dedicated Linux benchmark runner to keep results off shared hosted VMs. If unset, it uses `ubuntu-24.04`; those results are suitable for smoke/comparison use only, not latency certification. Criterion output is uploaded as a workflow artifact.
 
 The build, CI, and release workflows also accept runner-label overrides:
 
@@ -61,7 +75,8 @@ Each override is a single Actions runner label; the runner must have the corresp
 chronos-cli init --segment /var/lib/chronos/live/nvda.seg --capacity 1000000
 chronos-cli inspect --segment /var/lib/chronos/live/nvda.seg
 chronos-cli verify --segment /var/lib/chronos/live/nvda.seg
-chronos-cli replay --segment /var/lib/chronos/live/nvda.seg --to 4200
+chronos-cli seek --segment /var/lib/chronos/live/nvda.seg --ts-ns 1765428600000400000
+chronos-cli replay --segment /var/lib/chronos/live/nvda.seg --from 1 --to 4200
 chronos-cli bisect --segment /var/lib/chronos/live/nvda.seg
 chronos-cli seal --segment /var/lib/chronos/live/nvda.seg
 ```

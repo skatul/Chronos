@@ -41,7 +41,7 @@ pub struct SbeFixedPayload {
 
 /// Exact 64-byte L1 cache-line aligned ledger frame mapped directly on disk & RAM.
 #[repr(C, align(64))]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LedgerFrame {
     pub seq_num: u64,
     pub ingest_ns: u64,
@@ -89,6 +89,9 @@ impl LedgerFrame {
         unsafe { &*core::ptr::from_ref(self).cast::<[u8; 64]>() }
     }
 
+    /// Computes Castagnoli CRC32C over bytes `[0..16]` (`seq_num`, `ingest_ns`)
+    /// and bytes `[24..64]` (`sbe_header`, `payload`), leaving bytes `[16..24]`
+    /// (`crc32c`, `frame_flags`, `reserved`) outside the digest.
     #[inline]
     #[must_use]
     pub fn compute_crc32c(&self) -> u32 {
@@ -101,5 +104,62 @@ impl LedgerFrame {
     #[must_use]
     pub fn verify_crc(&self) -> bool {
         self.crc32c == self.compute_crc32c()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::mem::offset_of;
+
+    #[test]
+    fn frame_layout_and_field_offsets_match_wire_spec() {
+        assert_eq!(size_of::<SbeMessageHeader>(), 8);
+        assert_eq!(size_of::<SbeFixedPayload>(), 32);
+        assert_eq!(size_of::<LedgerFrame>(), 64);
+        assert_eq!(align_of::<LedgerFrame>(), 64);
+
+        assert_eq!(offset_of!(LedgerFrame, seq_num), 0);
+        assert_eq!(offset_of!(LedgerFrame, ingest_ns), 8);
+        assert_eq!(offset_of!(LedgerFrame, crc32c), 16);
+        assert_eq!(offset_of!(LedgerFrame, frame_flags), 20);
+        assert_eq!(offset_of!(LedgerFrame, reserved), 22);
+        assert_eq!(offset_of!(LedgerFrame, sbe_header), 24);
+        assert_eq!(offset_of!(LedgerFrame, payload), 32);
+    }
+
+    #[test]
+    fn crc32c_verifies_and_detects_single_bit_flips() {
+        let mut frame = LedgerFrame::new(
+            7,
+            1_765_428_600_000_000_123,
+            SbeTemplateId::ExecutionReport,
+            SbeFixedPayload {
+                price_mantissa: 1_384_950,
+                qty: 250,
+                side: 1,
+                action_or_type: 2,
+                venue_id: 4,
+                ref_id: 999,
+                aux_a: -12,
+                aux_b: 42,
+            },
+            0x0001,
+        );
+
+        assert!(frame.verify_crc());
+        assert_eq!(frame.as_bytes().len(), 64);
+
+        // Mutating frame_flags preserves CRC, while payload/header mutations invalidate it.
+        frame.frame_flags = 0x0002;
+        assert!(frame.verify_crc());
+
+        frame.payload.qty ^= 1;
+        assert!(!frame.verify_crc());
+        frame.payload.qty ^= 1;
+        assert!(frame.verify_crc());
+
+        frame.seq_num ^= 1 << 17;
+        assert!(!frame.verify_crc());
     }
 }

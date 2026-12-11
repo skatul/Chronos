@@ -2,17 +2,35 @@
 # SPDX-License-Identifier: Apache-2.0
 set -euo pipefail
 
-echo "[pre-commit] Checking Rust formatting..."
-cargo fmt --all -- --check
+branch=$(git symbolic-ref --quiet --short HEAD || echo "DETACHED")
+if [ "$branch" = "main" ] || [ "$branch" = "master" ]; then
+  echo "ERROR: Direct commits to '$branch' are blocked."
+  echo "Create a topic branch (e.g., git checkout -b feat/my-change) and open a Pull Request."
+  exit 1
+fi
+
+echo "[pre-commit] Checking for prohibited TypeScript/frontend artifacts..."
+if git diff --cached --name-only --diff-filter=ACM | grep -qE '(\.tsx?$|\.mts$|\.cts$|package\.json$|tsconfig\.json$|vite\.config\.)'; then
+  echo "ERROR: TypeScript sources or frontend build tooling are prohibited in Chronos."
+  exit 1
+fi
 
 echo "[pre-commit] Checking Apache-2.0 SPDX headers on staged source files..."
-STAGED=$(git diff --cached --name-only --diff-filter=ACM | grep -E '\.(rs|c|h|hpp|py|go|java|sh)$' || true)
-for file in $STAGED; do
+while IFS= read -r file; do
+  [ -n "$file" ] || continue
   if ! head -n 5 "$file" | grep -q "SPDX-License-Identifier: Apache-2.0"; then
     echo "ERROR: $file is missing 'SPDX-License-Identifier: Apache-2.0'"
     exit 1
   fi
-done
+done < <(git diff --cached --name-only --diff-filter=ACM | grep -E '\.(rs|c|h|hpp|py|go|java|sh)$' || true)
+
+lock_args=()
+if [ -f "Cargo.lock" ]; then
+  lock_args=(--locked)
+fi
+
+echo "[pre-commit] Checking Rust formatting..."
+cargo fmt --all -- --check
 
 echo "[pre-commit] Running strict Clippy lints..."
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy "${lock_args[@]}" --workspace --all-targets -- -D warnings

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use ledger_core::mmap_log::{LedgerError, MmapLedgerReader, MmapLedgerWriter};
-use ledger_core::replay::{PanicCode, bisect_panic_cause, replay_indices};
+use ledger_core::replay::{PanicCode, bisect_panic_cause, replay_indices, replay_range};
 use ledger_core::sbe::{SbeFixedPayload, SbeTemplateId};
 use tempfile::NamedTempFile;
 
@@ -39,12 +39,21 @@ fn test_deterministic_zero_copy_replay_and_crc_fault() {
 
     let reader = MmapLedgerReader::open(&path).unwrap();
     assert_eq!(reader.committed_seq(), 100);
+    assert_eq!(reader.verify_all().unwrap(), 100);
 
     let seqs: Vec<u64> = (1..=100).collect();
     let run_a = replay_indices(&reader, &seqs, 1000).unwrap();
-    let run_b = replay_indices(&reader, &seqs, 1000).unwrap();
+    let run_b = replay_range(&reader, 1, 100, 1000).unwrap();
     assert_eq!(run_a.state_hash, run_b.state_hash);
     assert!(!run_a.panicked);
+
+    let mut zero_copy_count = 0u64;
+    reader
+        .replay_zero_copy(100, |_| {
+            zero_copy_count += 1;
+        })
+        .unwrap();
+    assert_eq!(zero_copy_count, 100);
 
     // Flip 1 bit in frame 42 on disk and verify deterministic CRC32C halt
     let mut bytes = std::fs::read(&path).unwrap();
@@ -55,6 +64,10 @@ fn test_deterministic_zero_copy_replay_and_crc_fault() {
     let reader_corrupt = MmapLedgerReader::open(&path).unwrap();
     let err = reader_corrupt.frame_at(42).unwrap_err();
     assert!(matches!(err, LedgerError::CorruptFrame { seq: 42 }));
+    assert!(matches!(
+        reader_corrupt.verify_all().unwrap_err(),
+        LedgerError::CorruptFrame { seq: 42 }
+    ));
 }
 
 #[test]
@@ -98,6 +111,96 @@ fn test_delta_debugging_bisects_crossed_book_panic() {
     let report = bisect_panic_cause(&reader, 1000).unwrap();
     assert_eq!(report.panic_code, PanicCode::CrossedBookNegativeSpread);
     assert_eq!(report.minimal_seqs, vec![4, 5]);
+}
+
+#[test]
+fn test_open_append_batch_timestamp_seek_and_high_volume_replay() {
+    let tmp = NamedTempFile::new().expect("temp segment");
+    let path = tmp.path().to_path_buf();
+    let total = 50_000u64;
+
+    {
+        let mut writer = MmapLedgerWriter::create(&path, total).unwrap();
+        let batch: Vec<_> = (1..=25_000u64)
+            .map(|seq| {
+                (
+                    1_765_428_600_000_000_000 + seq * 100,
+                    SbeTemplateId::MarketDataIncrementalRefresh,
+                    SbeFixedPayload {
+                        price_mantissa: if seq % 2 == 0 {
+                            1_384_000 + (seq as i64 % 32) * 100
+                        } else {
+                            1_388_000 + (seq as i64 % 32) * 100
+                        },
+                        qty: 100 + (seq as i32 % 500),
+                        side: (seq % 2) as u8,
+                        action_or_type: 0,
+                        venue_id: 1,
+                        ref_id: seq,
+                        aux_a: 0,
+                        aux_b: 0,
+                    },
+                    0,
+                )
+            })
+            .collect();
+        let published = writer.append_batch(&batch).unwrap();
+        assert_eq!(published, Some((1, 25_000)));
+        writer.flush_sync().unwrap();
+    }
+
+    {
+        let mut resumed = MmapLedgerWriter::open_append(&path).unwrap();
+        assert_eq!(resumed.next_seq(), 25_001);
+        let batch: Vec<_> = (25_001..=total)
+            .map(|seq| {
+                (
+                    1_765_428_600_000_000_000 + seq * 100,
+                    SbeTemplateId::MarketDataIncrementalRefresh,
+                    SbeFixedPayload {
+                        price_mantissa: if seq % 2 == 0 {
+                            1_384_000 + (seq as i64 % 32) * 100
+                        } else {
+                            1_388_000 + (seq as i64 % 32) * 100
+                        },
+                        qty: 100 + (seq as i32 % 500),
+                        side: (seq % 2) as u8,
+                        action_or_type: 0,
+                        venue_id: 1,
+                        ref_id: seq,
+                        aux_a: 0,
+                        aux_b: 0,
+                    },
+                    0,
+                )
+            })
+            .collect();
+        let published = resumed.append_batch(&batch).unwrap();
+        assert_eq!(published, Some((25_001, total)));
+        resumed.flush_sync().unwrap();
+    }
+
+    let reader = MmapLedgerReader::open(&path).unwrap();
+    assert_eq!(reader.committed_seq(), total);
+    assert_eq!(reader.verify_all().unwrap(), total);
+
+    let target_ns = 1_765_428_600_000_000_000 + 37_500 * 100 - 25;
+    assert_eq!(
+        reader.find_seq_at_or_after_ns(target_ns).unwrap(),
+        Some(37_500)
+    );
+    assert_eq!(
+        reader
+            .find_seq_at_or_after_ns(1_765_428_600_000_000_000 + total * 100 + 1)
+            .unwrap(),
+        None
+    );
+
+    let st1 = replay_range(&reader, 1, total, 10_000).unwrap();
+    let st2 = replay_range(&reader, 1, total, 10_000).unwrap();
+    assert_eq!(st1, st2);
+    assert_eq!(st1.seq_num, total);
+    assert!(!st1.panicked);
 }
 
 #[test]

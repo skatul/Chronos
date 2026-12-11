@@ -5,7 +5,7 @@ use ledger_core::sbe::{SbeFixedPayload, SbeTemplateId};
 use tempfile::NamedTempFile;
 
 #[test]
-fn test_replay_cursor_forward_and_backward_seek() {
+fn test_replay_cursor_forward_backward_and_timestamp_seek() {
     let tmp = NamedTempFile::new().unwrap();
     {
         let mut writer = MmapLedgerWriter::create(tmp.path(), 32).unwrap();
@@ -32,8 +32,17 @@ fn test_replay_cursor_forward_and_backward_seek() {
     }
 
     let mut cursor = ReplayCursor::open(tmp.path(), 4).unwrap();
+    let s0 = cursor.seek_sequence(0).unwrap();
+    assert_eq!(s0.seq_num, 0);
+
     let s5_forward = cursor.seek_sequence(5).unwrap();
     let _s10 = cursor.seek_sequence(10).unwrap();
     let s5_backward = cursor.seek_sequence(5).unwrap();
     assert_eq!(s5_forward, s5_backward);
+
+    let ts_hit = cursor
+        .seek_timestamp_ns(1_765_428_600_000_000_450)
+        .unwrap()
+        .expect("timestamp should match seq 5");
+    assert_eq!(ts_hit, s5_forward);
 }

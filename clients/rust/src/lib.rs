@@ -14,7 +14,8 @@ pub struct DeterministicBookState {
 }
 
 impl DeterministicBookState {
-    pub fn apply(&mut self, frame: &LedgerFrame) {
+    #[inline]
+    pub fn apply_without_hash(&mut self, frame: &LedgerFrame) {
         self.seq_num = frame.seq_num;
         if frame.sbe_header.template_id == SbeTemplateId::MarketDataIncrementalRefresh as u16 {
             let book = if frame.payload.side == 0 {
@@ -38,10 +39,15 @@ impl DeterministicBookState {
                 }
             }
         }
+    }
+
+    #[inline]
+    pub fn apply(&mut self, frame: &LedgerFrame) {
+        self.apply_without_hash(frame);
         self.recompute_hash();
     }
 
-    fn recompute_hash(&mut self) {
+    pub fn recompute_hash(&mut self) {
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         let mix = |hash: &mut u64, v: u64| {
             *hash ^= v;
@@ -68,6 +74,11 @@ pub struct ReplayCursor {
 }
 
 impl ReplayCursor {
+    /// Open a ledger segment for deterministic forward/backward cursor seeks.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the segment cannot be opened or mapped.
     pub fn open(path: impl AsRef<Path>, checkpoint_stride: u64) -> Result<Self, LedgerError> {
         Ok(Self {
             reader: MmapLedgerReader::open(path)?,
@@ -76,10 +87,23 @@ impl ReplayCursor {
         })
     }
 
+    /// Seek deterministically to `target_seq`, verifying CRC32C and hashing only
+    /// at checkpoint boundaries and the final target sequence.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `target_seq` exceeds the committed cursor or a frame
+    /// fails CRC32C verification.
     pub fn seek_sequence(
         &mut self,
         target_seq: u64,
     ) -> Result<DeterministicBookState, LedgerError> {
+        if target_seq == 0 {
+            let mut empty = DeterministicBookState::default();
+            empty.recompute_hash();
+            return Ok(empty);
+        }
+
         let (start_seq, mut state) = self
             .checkpoints
             .range(..=target_seq)
@@ -88,13 +112,40 @@ impl ReplayCursor {
                 (*k, v.clone())
             });
 
-        for seq in (start_seq + 1)..=target_seq {
-            let frame = self.reader.frame_at(seq)?;
-            state.apply(frame);
+        if start_seq == target_seq {
+            return Ok(state);
+        }
+
+        let slice = self.reader.frames_slice(start_seq + 1, target_seq)?;
+        for (idx, frame) in slice.iter().enumerate() {
+            let seq = start_seq + 1 + idx as u64;
+            if !frame.verify_crc() {
+                return Err(LedgerError::CorruptFrame { seq });
+            }
+            state.apply_without_hash(frame);
             if seq % self.checkpoint_stride == 0 {
+                state.recompute_hash();
                 self.checkpoints.insert(seq, state.clone());
             }
         }
+        state.recompute_hash();
         Ok(state)
+    }
+
+    /// Binary-search `target_ns` in `O(log N)` time and seek to the matching
+    /// frame's deterministic state.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the segment fails validation while searching or
+    /// replaying.
+    pub fn seek_timestamp_ns(
+        &mut self,
+        target_ns: u64,
+    ) -> Result<Option<DeterministicBookState>, LedgerError> {
+        match self.reader.find_seq_at_or_after_ns(target_ns)? {
+            Some(seq) => self.seek_sequence(seq).map(Some),
+            None => Ok(None),
+        }
     }
 }

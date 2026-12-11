@@ -4,6 +4,7 @@ package chronosledger
 import (
 	"encoding/binary"
 	"errors"
+	"hash/crc32"
 	"os"
 	"syscall"
 )
@@ -13,6 +14,8 @@ const (
 	SuperblockBytes = 64
 	SegmentMagic    = "CHRNSBE1"
 )
+
+var castagnoliTable = crc32.MakeTable(crc32.Castagnoli)
 
 type LedgerFrame struct {
 	SeqNum        uint64
@@ -31,8 +34,14 @@ type LedgerFrame struct {
 }
 
 type SegmentReader struct {
-	file *os.File
-	data []byte
+	file           *os.File
+	data           []byte
+	capacityFrames uint64
+}
+
+func ComputeFrameCRC32C(frame []byte) uint32 {
+	c := crc32.Update(0, castagnoliTable, frame[0:16])
+	return crc32.Update(c, castagnoliTable, frame[24:64])
 }
 
 func OpenSegment(path string) (*SegmentReader, error) {
@@ -59,19 +68,46 @@ func OpenSegment(path string) (*SegmentReader, error) {
 		_ = f.Close()
 		return nil, errors.New("invalid segment magic")
 	}
-	return &SegmentReader{file: f, data: data}, nil
+	capFrames := binary.LittleEndian.Uint64(data[8:16])
+	maxPossible := uint64((len(data) - SuperblockBytes) / FrameBytes)
+	if capFrames > maxPossible {
+		_ = syscall.Munmap(data)
+		_ = f.Close()
+		return nil, errors.New("truncated segment capacity exceeds mapped length")
+	}
+	return &SegmentReader{file: f, data: data, capacityFrames: capFrames}, nil
+}
+
+func (r *SegmentReader) CapacityFrames() uint64 {
+	return r.capacityFrames
 }
 
 func (r *SegmentReader) CommittedSeq() uint64 {
-	return binary.LittleEndian.Uint64(r.data[16:24])
+	seq := binary.LittleEndian.Uint64(r.data[16:24])
+	if seq > r.capacityFrames {
+		return r.capacityFrames
+	}
+	return seq
+}
+
+func (r *SegmentReader) frameSlice(seq uint64) ([]byte, error) {
+	committed := r.CommittedSeq()
+	if seq == 0 || seq > committed {
+		return nil, errors.New("sequence out of bounds")
+	}
+	idx := seq - 1
+	if idx > uint64((len(r.data)-SuperblockBytes)/FrameBytes)-1 {
+		return nil, errors.New("frame offset out of mapped bounds")
+	}
+	off := SuperblockBytes + int(idx)*FrameBytes
+	return r.data[off : off+FrameBytes], nil
 }
 
 func (r *SegmentReader) ReadFrame(seq uint64, dst *LedgerFrame) error {
-	if seq == 0 || seq > r.CommittedSeq() {
-		return errors.New("sequence out of bounds")
+	b, err := r.frameSlice(seq)
+	if err != nil {
+		return err
 	}
-	off := SuperblockBytes + int(seq-1)*FrameBytes
-	b := r.data[off : off+FrameBytes]
 	dst.SeqNum = binary.LittleEndian.Uint64(b[0:8])
 	dst.IngestNs = binary.LittleEndian.Uint64(b[8:16])
 	dst.CRC32C = binary.LittleEndian.Uint32(b[16:20])
@@ -86,6 +122,17 @@ func (r *SegmentReader) ReadFrame(seq uint64, dst *LedgerFrame) error {
 	dst.AuxA = int32(binary.LittleEndian.Uint32(b[56:60]))
 	dst.AuxB = int32(binary.LittleEndian.Uint32(b[60:64]))
 	return nil
+}
+
+func (r *SegmentReader) ReadFrameVerified(seq uint64, dst *LedgerFrame) error {
+	b, err := r.frameSlice(seq)
+	if err != nil {
+		return err
+	}
+	if binary.LittleEndian.Uint32(b[16:20]) != ComputeFrameCRC32C(b) {
+		return errors.New("CRC32C checksum mismatch")
+	}
+	return r.ReadFrame(seq, dst)
 }
 
 func (r *SegmentReader) Close() error {

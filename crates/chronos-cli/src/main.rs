@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use clap::{Parser, Subcommand};
 use ledger_core::mmap_log::{MmapLedgerReader, MmapLedgerWriter};
-use ledger_core::replay::{bisect_panic_cause, replay_indices};
+use ledger_core::replay::{bisect_panic_cause, replay_range};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -35,14 +35,23 @@ enum Commands {
         #[arg(long)]
         segment: PathBuf,
     },
-    /// Deterministically replay frames up to a target sequence ID
+    /// Deterministically replay frames across a sequence range without copying payloads
     Replay {
         #[arg(long)]
         segment: PathBuf,
+        #[arg(long, default_value_t = 1)]
+        from: u64,
         #[arg(long)]
         to: Option<u64>,
         #[arg(long, default_value_t = 1000)]
         max_inventory: i64,
+    },
+    /// Binary-search the first sequence at or after a nanosecond timestamp
+    Seek {
+        #[arg(long)]
+        segment: PathBuf,
+        #[arg(long)]
+        ts_ns: u64,
     },
     /// Isolate minimal causal packet sequence triggering a panic via delta debugging
     Bisect {
@@ -87,7 +96,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let reader = MmapLedgerReader::open(&segment)?;
             let committed = reader.committed_seq();
             println!("Segment: {}", segment.display());
-            println!("Magic: CHRNSBE1 · Committed Sequences: {committed}");
+            println!(
+                "Magic: CHRNSBE1 · Capacity: {} · Committed Sequences: {committed}",
+                reader.capacity_frames()
+            );
             if committed > 0 {
                 let first = reader.frame_at(1)?;
                 let last = reader.frame_at(committed)?;
@@ -101,27 +113,39 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         }
         Commands::Verify { segment } => {
             let reader = MmapLedgerReader::open(&segment)?;
-            let committed = reader.committed_seq();
-            for seq in 1..=committed {
-                reader.frame_at(seq)?;
-            }
+            let committed = reader.verify_all()?;
             println!("CRC32C OK: verified {committed} frames cleanly.");
         }
         Commands::Replay {
             segment,
+            from,
             to,
             max_inventory,
         } => {
             let reader = MmapLedgerReader::open(&segment)?;
             let target = to.unwrap_or_else(|| reader.committed_seq());
-            let seqs: Vec<u64> = (1..=target).collect();
-            let st = replay_indices(&reader, &seqs, max_inventory)?;
+            let st = replay_range(&reader, from, target, max_inventory)?;
             println!(
-                "Replayed {} frames · digest=0x{:016x} · pos={} · panicked={}",
-                st.seq_num, st.state_hash, st.net_position, st.panicked
+                "Replayed seq {}..={} (last={}) · digest=0x{:016x} · pos={} · panicked={}",
+                from, target, st.seq_num, st.state_hash, st.net_position, st.panicked
             );
             if st.panicked {
-                println!("Panic: {}", st.panic_reason);
+                println!("Panic ({:?}): {}", st.panic_code, st.panic_reason);
+            }
+        }
+        Commands::Seek { segment, ts_ns } => {
+            let reader = MmapLedgerReader::open(&segment)?;
+            match reader.find_seq_at_or_after_ns(ts_ns)? {
+                Some(seq) => {
+                    let frame = reader.frame_at(seq)?;
+                    println!(
+                        "Found seq #{seq} at ingest_ns={} (template_id={})",
+                        frame.ingest_ns, frame.sbe_header.template_id
+                    );
+                }
+                None => {
+                    println!("No committed frame at or after {ts_ns} ns.");
+                }
             }
         }
         Commands::Bisect {
@@ -131,8 +155,12 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let reader = MmapLedgerReader::open(&segment)?;
             let report = bisect_panic_cause(&reader, max_inventory)?;
             println!(
-                "Bisected {} frames -> {:?} ({} checks · digest=0x{:016x})",
-                report.total_frames, report.minimal_seqs, report.iterations, report.reproduced_hash
+                "Bisected {} frames -> {:?} ({} checks · {:?} · digest=0x{:016x})",
+                report.total_frames,
+                report.minimal_seqs,
+                report.iterations,
+                report.panic_code,
+                report.reproduced_hash
             );
         }
         Commands::Seal { segment } => {

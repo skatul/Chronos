@@ -13,8 +13,33 @@ SEGMENT_MAGIC = b"CHRNSBE1"
 FRAME_SIZE = 64
 SUPERBLOCK_SIZE = 64
 
-FRAME_STRUCT = struct.Struct("<QQIHHHHqibBHqii")
+FRAME_STRUCT = struct.Struct("<QQIHHHHHHqiBBHQii")
 assert FRAME_STRUCT.size == FRAME_SIZE
+
+
+def _build_crc32c_table() -> tuple[int, ...]:
+    poly = 0x82F63B78
+    table: list[int] = []
+    for i in range(256):
+        c = i
+        for _ in range(8):
+            c = ((c >> 1) ^ poly) if (c & 1) else (c >> 1)
+        table.append(c)
+    return tuple(table)
+
+
+_CRC32C_TABLE = _build_crc32c_table()
+
+
+def crc32c_frame_bytes(frame_bytes: memoryview | bytes) -> int:
+    """Compute Castagnoli CRC32C over bytes [0..16] and [24..64]."""
+    c = 0xFFFFFFFF
+    table = _CRC32C_TABLE
+    for b in frame_bytes[0:16]:
+        c = table[(c ^ b) & 0xFF] ^ (c >> 8)
+    for b in frame_bytes[24:64]:
+        c = table[(c ^ b) & 0xFF] ^ (c >> 8)
+    return c ^ 0xFFFFFFFF
 
 
 @dataclass(slots=True, frozen=True)
@@ -39,20 +64,41 @@ class MmapSegmentReader:
 
     def __init__(self, path: str | os.PathLike[str]) -> None:
         self._fd = os.open(path, os.O_RDONLY)
-        self._mm = mmap.mmap(self._fd, 0, access=mmap.ACCESS_READ)
-        self._mv = memoryview(self._mm)
-        if self._mv[:8].tobytes() != SEGMENT_MAGIC:
+        self._mm: mmap.mmap | None = None
+        self._mv: memoryview | None = None
+        try:
+            st = os.fstat(self._fd)
+            if st.st_size < SUPERBLOCK_SIZE:
+                raise ValueError("Segment file smaller than 64-byte superblock")
+            self._mm = mmap.mmap(self._fd, 0, access=mmap.ACCESS_READ)
+            self._mv = memoryview(self._mm)
+            if self._mv[:8].tobytes() != SEGMENT_MAGIC:
+                raise ValueError("Invalid Chronos segment magic header")
+            self._capacity = int.from_bytes(self._mv[8:16], "little", signed=False)
+            if len(self._mv) < SUPERBLOCK_SIZE + self._capacity * FRAME_SIZE:
+                raise ValueError("Truncated Chronos segment")
+        except Exception:
             self.close()
-            raise ValueError("Invalid Chronos segment magic header")
+            raise
+
+    def capacity_frames(self) -> int:
+        return self._capacity
 
     def committed_seq(self) -> int:
-        return int.from_bytes(self._mv[16:24], "little", signed=False)
+        assert self._mv is not None
+        return min(int.from_bytes(self._mv[16:24], "little", signed=False), self._capacity)
 
-    def frame_at(self, seq_num: int) -> LedgerFrame:
+    def frame_at(self, seq_num: int, *, verify_crc: bool = False) -> LedgerFrame:
         if seq_num < 1 or seq_num > self.committed_seq():
             raise IndexError(f"Sequence {seq_num} out of bounds")
+        assert self._mv is not None
         offset = SUPERBLOCK_SIZE + (seq_num - 1) * FRAME_SIZE
-        unpacked = FRAME_STRUCT.unpack_from(self._mv, offset)
+        if offset + FRAME_SIZE > len(self._mv):
+            raise ValueError(f"Frame {seq_num} exceeds mapped segment length")
+        raw_frame = self._mv[offset : offset + FRAME_SIZE]
+        unpacked = FRAME_STRUCT.unpack_from(raw_frame, 0)
+        if verify_crc and unpacked[2] != crc32c_frame_bytes(raw_frame):
+            raise ValueError(f"CRC32C mismatch at sequence {seq_num}")
         return LedgerFrame(
             seq_num=unpacked[0],
             ingest_ns=unpacked[1],
@@ -69,15 +115,30 @@ class MmapSegmentReader:
             aux_b=unpacked[16],
         )
 
-    def iter_frames(self, start_seq: int = 1, end_seq: int | None = None) -> Iterator[LedgerFrame]:
-        limit = min(end_seq or self.committed_seq(), self.committed_seq())
+    def iter_frames(
+        self,
+        start_seq: int = 1,
+        end_seq: int | None = None,
+        *,
+        verify_crc: bool = False,
+    ) -> Iterator[LedgerFrame]:
+        if start_seq < 1:
+            raise IndexError(f"start_seq must be >= 1, got {start_seq}")
+        committed = self.committed_seq()
+        limit = min(end_seq if end_seq is not None else committed, committed)
         for seq in range(start_seq, limit + 1):
-            yield self.frame_at(seq)
+            yield self.frame_at(seq, verify_crc=verify_crc)
 
     def close(self) -> None:
-        self._mv.release()
-        self._mm.close()
-        os.close(self._fd)
+        if self._mv is not None:
+            self._mv.release()
+            self._mv = None
+        if self._mm is not None:
+            self._mm.close()
+            self._mm = None
+        if self._fd >= 0:
+            os.close(self._fd)
+            self._fd = -1
 
     def __enter__(self) -> MmapSegmentReader:
         return self

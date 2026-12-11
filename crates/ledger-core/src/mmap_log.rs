@@ -6,7 +6,7 @@ use crate::sbe::{LedgerFrame, SbeFixedPayload, SbeTemplateId};
 use memmap2::{Mmap, MmapMut, MmapOptions};
 use std::fs::{File, OpenOptions};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering, fence};
+use std::sync::atomic::{AtomicU64, Ordering};
 use thiserror::Error;
 
 pub const SEGMENT_HEADER_BYTES: usize = 64;
@@ -97,6 +97,54 @@ impl MmapLedgerWriter {
         })
     }
 
+    /// Re-open an existing preallocated ledger segment to resume appending after
+    /// the highest committed sequence number.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the file cannot be opened, has an invalid superblock,
+    /// or is shorter than its declared frame capacity.
+    pub fn open_append(path: impl AsRef<Path>) -> Result<Self, LedgerError> {
+        let file = OpenOptions::new().read(true).write(true).open(path)?;
+        // SAFETY: File exists and will be exclusively mutated by this writer.
+        let mmap = unsafe { MmapOptions::new().map_mut(&file)? };
+        if mmap.len() < SEGMENT_HEADER_BYTES {
+            return Err(LedgerError::InvalidMagic);
+        }
+        // SAFETY: Superblock fits within verified length >= 64 bytes.
+        let sb = unsafe { &*mmap.as_ptr().cast::<SegmentSuperblock>() };
+        if sb.magic != SEGMENT_MAGIC {
+            return Err(LedgerError::InvalidMagic);
+        }
+        let capacity_frames = sb.capacity_frames;
+        let expected_len = segment_size(capacity_frames)?;
+        if mmap.len() < expected_len {
+            return Err(LedgerError::TruncatedSegment {
+                expected: expected_len,
+                actual: mmap.len(),
+            });
+        }
+        let committed = sb.write_seq.load(Ordering::Acquire).min(capacity_frames);
+        Ok(Self {
+            _file: file,
+            mmap,
+            capacity_frames,
+            next_seq: committed.saturating_add(1),
+        })
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn capacity_frames(&self) -> u64 {
+        self.capacity_frames
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn next_seq(&self) -> u64 {
+        self.next_seq
+    }
+
     /// Append one SBE frame and publish its sequence to readers.
     ///
     /// # Errors
@@ -125,13 +173,60 @@ impl MmapLedgerWriter {
             std::ptr::write(dst, frame);
         }
 
-        fence(Ordering::Release);
-        // SAFETY: Superblock lives at offset 0 for lifetime of self.mmap.
+        // SAFETY: Superblock lives at offset 0 for lifetime of self.mmap; Release store publishes prior frame write.
         let sb = unsafe { &*self.mmap.as_ptr().cast::<SegmentSuperblock>() };
         sb.write_seq.store(seq, Ordering::Release);
 
         self.next_seq += 1;
         Ok(seq)
+    }
+
+    /// Append a contiguous batch of SBE frames with a single atomic cursor
+    /// publication at the end of the batch, returning `(first_seq, last_seq)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LedgerError::SegmentFull`] if the batch would exceed segment
+    /// capacity without modifying the published cursor.
+    pub fn append_batch(
+        &mut self,
+        entries: &[(u64, SbeTemplateId, SbeFixedPayload, u16)],
+    ) -> Result<Option<(u64, u64)>, LedgerError> {
+        if entries.is_empty() {
+            return Ok(None);
+        }
+        let batch_len = u64::try_from(entries.len())
+            .map_err(|_| LedgerError::CapacityTooLarge(u64::MAX))?;
+        let first_seq = self.next_seq;
+        let last_seq = first_seq
+            .checked_add(batch_len - 1)
+            .ok_or(LedgerError::SegmentFull(self.capacity_frames))?;
+        if last_seq > self.capacity_frames {
+            return Err(LedgerError::SegmentFull(self.capacity_frames));
+        }
+
+        let start_offset = frame_offset(first_seq)?;
+        // SAFETY: start_offset + entries.len() * 64 <= mmap.len() and base pointer is 64-byte aligned.
+        unsafe {
+            let mut dst = self
+                .mmap
+                .as_mut_ptr()
+                .add(start_offset)
+                .cast::<LedgerFrame>();
+            for (idx, &(ingest_ns, template_id, payload, flags)) in entries.iter().enumerate() {
+                let seq = first_seq + idx as u64;
+                let frame = LedgerFrame::new(seq, ingest_ns, template_id, payload, flags);
+                std::ptr::write(dst, frame);
+                dst = dst.add(1);
+            }
+        }
+
+        // SAFETY: Superblock lives at offset 0 for lifetime of self.mmap; Release store publishes batch writes.
+        let sb = unsafe { &*self.mmap.as_ptr().cast::<SegmentSuperblock>() };
+        sb.write_seq.store(last_seq, Ordering::Release);
+
+        self.next_seq = last_seq + 1;
+        Ok(Some((first_seq, last_seq)))
     }
 
     /// Flush mapped writes to the operating system.
@@ -187,12 +282,50 @@ impl MmapLedgerReader {
 
     #[inline]
     #[must_use]
+    pub fn capacity_frames(&self) -> u64 {
+        self.capacity_frames
+    }
+
+    #[inline]
+    #[must_use]
     pub fn committed_seq(&self) -> u64 {
         // SAFETY: Superblock verified during open().
         let sb = unsafe { &*self.mmap.as_ptr().cast::<SegmentSuperblock>() };
         sb.write_seq
             .load(Ordering::Acquire)
             .min(self.capacity_frames)
+    }
+
+    /// Return a contiguous zero-copy slice of committed [`LedgerFrame`] records
+    /// for `[start_seq, end_seq]` without validating individual checksums.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LedgerError::SegmentFull`] if `start_seq == 0` or `end_seq`
+    /// exceeds the segment's committed sequence cursor.
+    #[inline]
+    pub fn frames_slice(
+        &self,
+        start_seq: u64,
+        end_seq: u64,
+    ) -> Result<&[LedgerFrame], LedgerError> {
+        if start_seq == 0 {
+            return Err(LedgerError::SegmentFull(0));
+        }
+        if end_seq < start_seq {
+            return Ok(&[]);
+        }
+        let committed = self.committed_seq();
+        if end_seq > committed {
+            return Err(LedgerError::SegmentFull(end_seq));
+        }
+        let count = usize::try_from(end_seq - start_seq + 1)
+            .map_err(|_| LedgerError::CapacityTooLarge(end_seq))?;
+        let offset = frame_offset(start_seq)?;
+        // SAFETY: start_seq >= 1, end_seq <= committed <= capacity_frames ensures
+        // offset + count * 64 <= mmap.len(), and base mmap is page-aligned (>= 64B).
+        let ptr = unsafe { self.mmap.as_ptr().add(offset).cast::<LedgerFrame>() };
+        Ok(unsafe { std::slice::from_raw_parts(ptr, count) })
     }
 
     /// Return a frame after validating its CRC32C checksum.
@@ -215,19 +348,108 @@ impl MmapLedgerReader {
         Ok(frame)
     }
 
-    /// Replay frames in sequence order without copying their payloads.
+    /// Verify Castagnoli CRC32C checksums across all committed frames via
+    /// contiguous slice iteration, returning the committed sequence count.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LedgerError::CorruptFrame`] on the first frame whose checksum
+    /// fails validation.
+    pub fn verify_all(&self) -> Result<u64, LedgerError> {
+        let committed = self.committed_seq();
+        let slice = self.frames_slice(1, committed)?;
+        for (idx, frame) in slice.iter().enumerate() {
+            if !frame.verify_crc() {
+                return Err(LedgerError::CorruptFrame {
+                    seq: 1 + idx as u64,
+                });
+            }
+        }
+        Ok(committed)
+    }
+
+    /// Find the earliest sequence number whose `ingest_ns` is at or after
+    /// `target_ns` using `O(log N)` binary search over the mapped segment.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LedgerError::CorruptFrame`] if the matched frame fails CRC32C
+    /// validation.
+    pub fn find_seq_at_or_after_ns(&self, target_ns: u64) -> Result<Option<u64>, LedgerError> {
+        let committed = self.committed_seq();
+        let slice = self.frames_slice(1, committed)?;
+        let idx = slice.partition_point(|frame| frame.ingest_ns < target_ns);
+        if let Some(frame) = slice.get(idx) {
+            let seq = 1 + idx as u64;
+            if !frame.verify_crc() {
+                return Err(LedgerError::CorruptFrame { seq });
+            }
+            Ok(Some(seq))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Replay frames `1..=min(target_seq, committed)` in sequence order with
+    /// CRC32C verification and zero payload copies.
     ///
     /// # Errors
     ///
     /// Returns an error if a frame is outside the committed range or fails CRC32C
     /// validation.
-    pub fn replay_zero_copy<F>(&self, target_seq: u64, mut handler: F) -> Result<u64, LedgerError>
+    pub fn replay_zero_copy<F>(&self, target_seq: u64, handler: F) -> Result<u64, LedgerError>
     where
         F: FnMut(&LedgerFrame),
     {
         let limit = target_seq.min(self.committed_seq());
-        for seq in 1..=limit {
-            let frame = self.frame_at(seq)?;
+        self.replay_zero_copy_range(1, limit, handler)
+    }
+
+    /// Replay frames in `[start_seq, end_seq]` with CRC32C verification and
+    /// zero per-frame atomic cursor loads.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `start_seq == 0`, `end_seq` exceeds `committed_seq()`,
+    /// or any frame fails CRC32C validation.
+    pub fn replay_zero_copy_range<F>(
+        &self,
+        start_seq: u64,
+        end_seq: u64,
+        mut handler: F,
+    ) -> Result<u64, LedgerError>
+    where
+        F: FnMut(&LedgerFrame),
+    {
+        let slice = self.frames_slice(start_seq, end_seq)?;
+        for (idx, frame) in slice.iter().enumerate() {
+            if !frame.verify_crc() {
+                return Err(LedgerError::CorruptFrame {
+                    seq: start_seq + idx as u64,
+                });
+            }
+            handler(frame);
+        }
+        Ok(u64::try_from(slice.len()).unwrap_or(u64::MAX))
+    }
+
+    /// Replay frames `1..=min(target_seq, committed)` without per-frame CRC32C
+    /// recomputation (for pre-verified or sealed segments).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the segment slice bounds cannot be constructed.
+    pub fn replay_zero_copy_unchecked<F>(
+        &self,
+        target_seq: u64,
+        mut handler: F,
+    ) -> Result<u64, LedgerError>
+    where
+        F: FnMut(&LedgerFrame),
+    {
+        let limit = target_seq.min(self.committed_seq());
+        let slice = self.frames_slice(1, limit)?;
+        for frame in slice {
             handler(frame);
         }
         Ok(limit)

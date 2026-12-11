@@ -48,7 +48,10 @@ impl Default for ReplayState {
 }
 
 impl ReplayState {
-    pub fn step(&mut self, frame: &LedgerFrame, max_inventory: i64) {
+    /// Apply one frame without recomputing the full order-book FNV-1a digest.
+    /// Call [`ReplayState::recompute_hash`] once after completing a batch pass.
+    #[inline]
+    pub fn step_without_hash(&mut self, frame: &LedgerFrame, max_inventory: i64) {
         self.seq_num = frame.seq_num;
         self.ingest_ns = frame.ingest_ns;
 
@@ -111,11 +114,15 @@ impl ReplayState {
                 frame.seq_num, self.net_position, max_inventory
             );
         }
+    }
 
+    #[inline]
+    pub fn step(&mut self, frame: &LedgerFrame, max_inventory: i64) {
+        self.step_without_hash(frame, max_inventory);
         self.recompute_hash();
     }
 
-    fn recompute_hash(&mut self) {
+    pub fn recompute_hash(&mut self) {
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         let mix = |hash: &mut u64, v: u64| {
             *hash ^= v;
@@ -136,37 +143,79 @@ impl ReplayState {
     }
 }
 
+/// Replay a contiguous sequence range `[start_seq, end_seq]` directly from
+/// mapped memory with zero sequence-list heap allocations and `O(1)` final
+/// state digest computation.
+///
+/// # Errors
+///
+/// Returns [`LedgerError::SegmentFull`] if `start_seq == 0` or `end_seq` exceeds
+/// the segment's committed cursor. Checksum mismatches halt cleanly inside the
+/// returned [`ReplayState`] with [`PanicCode::ChecksumMismatch`].
+pub fn replay_range(
+    reader: &MmapLedgerReader,
+    start_seq: u64,
+    end_seq: u64,
+    max_inventory: i64,
+) -> Result<ReplayState, LedgerError> {
+    let mut state = ReplayState::default();
+    let slice = reader.frames_slice(start_seq, end_seq)?;
+    for (idx, frame) in slice.iter().enumerate() {
+        let expected_seq = start_seq + idx as u64;
+        if !frame.verify_crc() {
+            state.seq_num = expected_seq;
+            state.panicked = true;
+            state.panic_code = PanicCode::ChecksumMismatch;
+            state.panic_reason = format!("CRC32C failure at seq #{expected_seq}");
+            break;
+        }
+        state.step_without_hash(frame, max_inventory);
+        if state.panicked {
+            break;
+        }
+    }
+    state.recompute_hash();
+    Ok(state)
+}
+
 /// Replay the requested ledger sequences into deterministic state.
 ///
 /// # Errors
 ///
 /// Returns an error when a requested sequence is outside the segment's committed
-/// range or when an error other than a checksum failure prevents reading it.
+/// range.
 pub fn replay_indices(
     reader: &MmapLedgerReader,
     indices: &[u64],
     max_inventory: i64,
 ) -> Result<ReplayState, LedgerError> {
     let mut state = ReplayState::default();
+    if indices.is_empty() {
+        return Ok(state);
+    }
+
+    let committed = reader.committed_seq();
+    let slice = reader.frames_slice(1, committed)?;
+
     for &seq in indices {
-        match reader.frame_at(seq) {
-            Ok(frame) => {
-                state.step(frame, max_inventory);
-                if state.panicked {
-                    break;
-                }
-            }
-            Err(LedgerError::CorruptFrame { seq: bad_seq }) => {
-                state.seq_num = bad_seq;
-                state.panicked = true;
-                state.panic_code = PanicCode::ChecksumMismatch;
-                state.panic_reason = format!("CRC32C failure at seq #{bad_seq}");
-                state.recompute_hash();
-                break;
-            }
-            Err(other) => return Err(other),
+        if seq == 0 || seq > committed {
+            return Err(LedgerError::SegmentFull(seq));
+        }
+        let idx = usize::try_from(seq - 1).map_err(|_| LedgerError::SegmentFull(seq))?;
+        let frame = &slice[idx];
+        if !frame.verify_crc() {
+            state.seq_num = seq;
+            state.panicked = true;
+            state.panic_code = PanicCode::ChecksumMismatch;
+            state.panic_reason = format!("CRC32C failure at seq #{seq}");
+            break;
+        }
+        state.step_without_hash(frame, max_inventory);
+        if state.panicked {
+            break;
         }
     }
+    state.recompute_hash();
     Ok(state)
 }
 
@@ -189,8 +238,7 @@ pub fn bisect_panic_cause(
     max_inventory: i64,
 ) -> Result<BisectionReport, LedgerError> {
     let total = reader.committed_seq();
-    let all_seqs: Vec<u64> = (1..=total).collect();
-    let full = replay_indices(reader, &all_seqs, max_inventory)?;
+    let full = replay_range(reader, 1, total, max_inventory)?;
     if !full.panicked || total == 0 {
         return Ok(BisectionReport {
             total_frames: total,
@@ -203,6 +251,7 @@ pub fn bisect_panic_cause(
 
     let target_code = full.panic_code;
     let mut candidate: Vec<u64> = (1..=full.seq_num).collect();
+    let mut complement = Vec::with_capacity(candidate.len());
     let mut iterations = 0usize;
     let mut n = 2usize;
 
@@ -216,7 +265,7 @@ pub fn bisect_panic_cause(
                 break;
             }
             let end = (start + chunk_size).min(candidate.len());
-            let mut complement = Vec::with_capacity(candidate.len() - (end - start));
+            complement.clear();
             complement.extend_from_slice(&candidate[..start]);
             complement.extend_from_slice(&candidate[end..]);
 
@@ -224,7 +273,7 @@ pub fn bisect_panic_cause(
                 iterations += 1;
                 let res = replay_indices(reader, &complement, max_inventory)?;
                 if res.panicked && res.panic_code == target_code {
-                    candidate = complement;
+                    std::mem::swap(&mut candidate, &mut complement);
                     reduced = true;
                     break;
                 }
@@ -249,4 +298,84 @@ pub fn bisect_panic_cause(
         panic_code: target_code,
         reproduced_hash: minimal_state.state_hash,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sbe::SbeFixedPayload;
+
+    fn md_frame(seq: u64, side: u8, px: i64, qty: i32, action_or_type: u8) -> LedgerFrame {
+        LedgerFrame::new(
+            seq,
+            1_765_428_600_000_000_000 + seq * 100,
+            SbeTemplateId::MarketDataIncrementalRefresh,
+            SbeFixedPayload {
+                price_mantissa: px,
+                qty,
+                side,
+                action_or_type,
+                venue_id: 1,
+                ref_id: seq,
+                aux_a: 0,
+                aux_b: 0,
+            },
+            0,
+        )
+    }
+
+    fn exec_frame(seq: u64, side: u8, px: i64, qty: i32) -> LedgerFrame {
+        LedgerFrame::new(
+            seq,
+            1_765_428_600_000_000_000 + seq * 100,
+            SbeTemplateId::ExecutionReport,
+            SbeFixedPayload {
+                price_mantissa: px,
+                qty,
+                side,
+                action_or_type: 2,
+                venue_id: 1,
+                ref_id: seq,
+                aux_a: 0,
+                aux_b: 0,
+            },
+            0,
+        )
+    }
+
+    #[test]
+    fn step_and_batch_hash_are_bit_identical() {
+        let frames = [
+            md_frame(1, 0, 1_384_800, 400, 0),
+            md_frame(2, 1, 1_385_100, 300, 0),
+            exec_frame(3, 0, 1_384_900, 200),
+            md_frame(4, 0, 1_384_800, 0, 2),
+        ];
+
+        let mut single = ReplayState::default();
+        let mut batched = ReplayState::default();
+        for f in &frames {
+            single.step(f, 1000);
+            batched.step_without_hash(f, 1000);
+        }
+        batched.recompute_hash();
+
+        assert_eq!(single, batched);
+        assert_eq!(single.net_position, 200);
+        assert!(!single.panicked);
+    }
+
+    #[test]
+    fn crossed_book_and_inventory_breach_trigger_expected_panics() {
+        let mut crossed = ReplayState::default();
+        crossed.step(&md_frame(1, 0, 1_385_200, 100, 0), 1000);
+        crossed.step(&md_frame(2, 1, 1_384_900, 100, 0), 1000);
+        assert!(crossed.panicked);
+        assert_eq!(crossed.panic_code, PanicCode::CrossedBookNegativeSpread);
+
+        let mut breach = ReplayState::default();
+        breach.step(&exec_frame(1, 0, 1_384_900, 600), 500);
+        assert!(breach.panicked);
+        assert_eq!(breach.panic_code, PanicCode::InventoryBreach);
+    }
 }

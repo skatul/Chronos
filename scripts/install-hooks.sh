@@ -2,6 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 set -euo pipefail
 
-chmod +x .githooks/pre-commit .githooks/pre-push
+chmod +x .githooks/pre-commit .githooks/commit-msg .githooks/pre-push
 git config core.hooksPath .githooks
-echo "Configured Git hooks in .githooks/ for Chronos."
+echo "Configured Git hooks (.githooks/pre-commit, commit-msg, pre-push) for Chronos."
