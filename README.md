@@ -81,6 +81,27 @@ chronos-cli seal    --segment /tmp/nvda.seg
 
 ---
 
+## Rolling Persistent Segments
+
+For streams that exceed a segment's frame capacity or must resume after process restart, use `MmapLedgerRotatingWriter` and `MmapLedgerSetReader`. The writer creates numbered segments without truncating existing files, resumes a partial final segment, and exposes a continuous logical sequence to replay and ddmin:
+
+```rust
+use ledger_core::mmap_log::{MmapLedgerRotatingWriter, MmapLedgerSetReader};
+use ledger_core::replay::replay_range;
+
+let directory = "/var/lib/chronos/market-data"; // Use a persistent/mounted volume.
+let mut writer = MmapLedgerRotatingWriter::open(directory, "chronos", 16_384)?;
+// Append frames; instrument_id is stored in payload.aux_a for market-data events.
+writer.flush_sync()?;
+
+let reader = MmapLedgerSetReader::open_rolling(directory, "chronos")?;
+let state = replay_range(&reader, 1, reader.committed_seq(), 1_000)?;
+```
+
+`MmapLedgerWriter::create` remains available for explicitly creating/replacing one segment. The rotating writer instead uses exclusive creation, requires numbered segments to be contiguous and all but the final segment to be full, and keeps segment capacity consistent on restart. A local persistent volume survives process restarts but not necessarily container rebuilds; export or replicate segments to durable object storage when required.
+
+---
+
 ## Polyglot Zero-Copy Examples
 
 All official SDKs map the same 64-byte `CHRNSBE1` wire layout with Castagnoli `CRC32C` verification. See the [Polyglot Client Guide](./docs/POLYGLOT_CLIENTS.md) and [Binary Wire Format Spec](./docs/WIRE_FORMAT.md).

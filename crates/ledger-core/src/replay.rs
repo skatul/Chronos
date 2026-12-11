@@ -2,7 +2,7 @@
 //! Deterministic L2 order-book state machine, FNV-1a 64-bit state hashing,
 //! and delta-debugging (ddmin) causal panic bisector written in pure Rust.
 
-use crate::mmap_log::{LedgerError, MmapLedgerReader};
+use crate::mmap_log::{LedgerError, LedgerFrameSource};
 use crate::sbe::{LedgerFrame, SbeTemplateId};
 use std::collections::BTreeMap;
 
@@ -16,12 +16,23 @@ pub enum PanicCode {
     ChecksumMismatch = 4,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct BookKey {
+    pub instrument_id: i32,
+    pub venue_id: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OrderBook {
+    pub bids: BTreeMap<i64, i32>,
+    pub asks: BTreeMap<i64, i32>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplayState {
     pub seq_num: u64,
     pub ingest_ns: u64,
-    pub bids: BTreeMap<i64, i32>,
-    pub asks: BTreeMap<i64, i32>,
+    pub books: BTreeMap<BookKey, OrderBook>,
     pub net_position: i64,
     pub cash_mantissa: i128,
     pub panicked: bool,
@@ -35,8 +46,7 @@ impl Default for ReplayState {
         Self {
             seq_num: 0,
             ingest_ns: 0,
-            bids: BTreeMap::new(),
-            asks: BTreeMap::new(),
+            books: BTreeMap::new(),
             net_position: 0,
             cash_mantissa: 0,
             panicked: false,
@@ -52,20 +62,57 @@ impl ReplayState {
     /// Call [`ReplayState::recompute_hash`] once after completing a batch pass.
     #[inline]
     pub fn step_without_hash(&mut self, frame: &LedgerFrame, max_inventory: i64) {
-        self.seq_num = frame.seq_num;
+        self.step_without_hash_at(frame, max_inventory, frame.seq_num);
+    }
+
+    /// Apply a frame while reporting a caller-provided logical sequence number.
+    #[inline]
+    pub fn step_without_hash_at(
+        &mut self,
+        frame: &LedgerFrame,
+        max_inventory: i64,
+        logical_seq: u64,
+    ) {
+        self.seq_num = logical_seq;
         self.ingest_ns = frame.ingest_ns;
 
         let tid = frame.sbe_header.template_id;
         if tid == SbeTemplateId::MarketDataIncrementalRefresh as u16 {
-            let book = if frame.payload.side == 0 {
-                &mut self.bids
+            let key = BookKey {
+                instrument_id: frame.payload.instrument_id(),
+                venue_id: frame.payload.venue_id,
+            };
+            let book = self.books.entry(key.clone()).or_default();
+            let levels = if frame.payload.side == 0 {
+                &mut book.bids
             } else {
-                &mut self.asks
+                &mut book.asks
             };
             if frame.payload.action_or_type == 2 || frame.payload.qty <= 0 {
-                book.remove(&frame.payload.price_mantissa);
+                levels.remove(&frame.payload.price_mantissa);
             } else {
-                book.insert(frame.payload.price_mantissa, frame.payload.qty);
+                levels.insert(frame.payload.price_mantissa, frame.payload.qty);
+            }
+            if !self.panicked {
+                if let (Some((&best_bid, _)), Some((&best_ask, _))) =
+                    (book.bids.iter().next_back(), book.asks.iter().next())
+                {
+                    if best_ask < best_bid {
+                        self.panicked = true;
+                        self.panic_code = PanicCode::CrossedBookNegativeSpread;
+                        self.panic_reason = format!(
+                            "Crossed BBO at seq #{} for instrument {} venue {}: bid {} > ask {}",
+                            logical_seq, key.instrument_id, key.venue_id, best_bid, best_ask
+                        );
+                    }
+                }
+            }
+            if self
+                .books
+                .get(&key)
+                .is_some_and(|book| book.bids.is_empty() && book.asks.is_empty())
+            {
+                self.books.remove(&key);
             }
         } else if tid == SbeTemplateId::ExecutionReport as u16 {
             let exec_type = frame.payload.action_or_type;
@@ -88,22 +135,7 @@ impl ReplayState {
                 3 => PanicCode::StaleCancelRace,
                 _ => PanicCode::ChecksumMismatch,
             };
-            self.panic_reason = format!("Explicit panic frame at seq #{}", frame.seq_num);
-        }
-
-        if !self.panicked {
-            if let (Some((&best_bid, _)), Some((&best_ask, _))) =
-                (self.bids.iter().next_back(), self.asks.iter().next())
-            {
-                if best_ask < best_bid {
-                    self.panicked = true;
-                    self.panic_code = PanicCode::CrossedBookNegativeSpread;
-                    self.panic_reason = format!(
-                        "Crossed BBO at seq #{}: bid {} > ask {}",
-                        frame.seq_num, best_bid, best_ask
-                    );
-                }
-            }
+            self.panic_reason = format!("Explicit panic frame at seq #{logical_seq}");
         }
 
         if !self.panicked && self.net_position.abs() > max_inventory {
@@ -111,7 +143,7 @@ impl ReplayState {
             self.panic_code = PanicCode::InventoryBreach;
             self.panic_reason = format!(
                 "Inventory breach at seq #{}: net {} > +/-{}",
-                frame.seq_num, self.net_position, max_inventory
+                logical_seq, self.net_position, max_inventory
             );
         }
     }
@@ -131,61 +163,67 @@ impl ReplayState {
         mix(&mut h, self.seq_num);
         mix(&mut h, self.net_position.cast_unsigned());
         mix(&mut h, self.panic_code as u64);
-        for (px, qty) in &self.bids {
-            mix(&mut h, px.cast_unsigned());
-            mix(&mut h, i64::from(*qty).cast_unsigned());
-        }
-        for (px, qty) in &self.asks {
-            mix(&mut h, px.cast_unsigned());
-            mix(&mut h, i64::from(*qty).cast_unsigned());
+        mix(&mut h, self.books.len() as u64);
+        for (key, book) in &self.books {
+            mix(&mut h, i64::from(key.instrument_id).cast_unsigned());
+            mix(&mut h, u64::from(key.venue_id));
+            mix(&mut h, 0x4249_4453);
+            mix(&mut h, book.bids.len() as u64);
+            for (px, qty) in &book.bids {
+                mix(&mut h, px.cast_unsigned());
+                mix(&mut h, i64::from(*qty).cast_unsigned());
+            }
+            mix(&mut h, 0x4153_4b53);
+            mix(&mut h, book.asks.len() as u64);
+            for (px, qty) in &book.asks {
+                mix(&mut h, px.cast_unsigned());
+                mix(&mut h, i64::from(*qty).cast_unsigned());
+            }
         }
         self.state_hash = h;
     }
 }
 
-/// Replay a contiguous sequence range `[start_seq, end_seq]` directly from
-/// mapped memory with zero sequence-list heap allocations and `O(1)` final
-/// state digest computation.
+/// Replay a contiguous logical sequence range `[start_seq, end_seq]` directly
+/// from mapped memory with zero sequence-list heap allocations and `O(1)` final
+/// state digest computation. A single segment uses its local sequence numbers;
+/// a segment set uses its concatenated logical sequence.
 ///
 /// # Errors
 ///
 /// Returns [`LedgerError::SegmentFull`] if `start_seq == 0` or `end_seq` exceeds
-/// the segment's committed cursor. Checksum mismatches halt cleanly inside the
+/// the source's committed cursor. Checksum mismatches halt cleanly inside the
 /// returned [`ReplayState`] with [`PanicCode::ChecksumMismatch`].
-pub fn replay_range(
-    reader: &MmapLedgerReader,
+pub fn replay_range<R: LedgerFrameSource>(
+    reader: &R,
     start_seq: u64,
     end_seq: u64,
     max_inventory: i64,
 ) -> Result<ReplayState, LedgerError> {
     let mut state = ReplayState::default();
-    let slice = reader.frames_slice(start_seq, end_seq)?;
-    for (idx, frame) in slice.iter().enumerate() {
-        let expected_seq = start_seq + idx as u64;
+    reader.visit_range(start_seq, end_seq, &mut |frame, expected_seq| {
         if !frame.verify_crc() {
             state.seq_num = expected_seq;
             state.panicked = true;
             state.panic_code = PanicCode::ChecksumMismatch;
             state.panic_reason = format!("CRC32C failure at seq #{expected_seq}");
-            break;
+            return false;
         }
-        state.step_without_hash(frame, max_inventory);
-        if state.panicked {
-            break;
-        }
-    }
+        state.step_without_hash_at(frame, max_inventory, expected_seq);
+        !state.panicked
+    })?;
     state.recompute_hash();
     Ok(state)
 }
 
-/// Replay the requested ledger sequences into deterministic state.
+/// Replay the requested logical ledger sequences into deterministic state.
 ///
 /// # Errors
 ///
-/// Returns an error when a requested sequence is outside the segment's committed
+/// Returns an error when a requested sequence is outside the source's committed
 /// range.
-pub fn replay_indices(
-    reader: &MmapLedgerReader,
+pub fn replay_indices<R: LedgerFrameSource>(
+    reader: &R,
     indices: &[u64],
     max_inventory: i64,
 ) -> Result<ReplayState, LedgerError> {
@@ -195,22 +233,20 @@ pub fn replay_indices(
     }
 
     let committed = reader.committed_seq();
-    let slice = reader.frames_slice(1, committed)?;
 
     for &seq in indices {
         if seq == 0 || seq > committed {
             return Err(LedgerError::SegmentFull(seq));
         }
-        let idx = usize::try_from(seq - 1).map_err(|_| LedgerError::SegmentFull(seq))?;
-        let frame = &slice[idx];
+        let (frame, logical_seq) = reader.frame_at_logical(seq)?;
         if !frame.verify_crc() {
-            state.seq_num = seq;
+            state.seq_num = logical_seq;
             state.panicked = true;
             state.panic_code = PanicCode::ChecksumMismatch;
-            state.panic_reason = format!("CRC32C failure at seq #{seq}");
+            state.panic_reason = format!("CRC32C failure at seq #{logical_seq}");
             break;
         }
-        state.step_without_hash(frame, max_inventory);
+        state.step_without_hash_at(frame, max_inventory, logical_seq);
         if state.panicked {
             break;
         }
@@ -229,12 +265,14 @@ pub struct BisectionReport {
 }
 
 /// Delta-debugging (ddmin) causal packet minimizer over memory-mapped SBE frames.
+/// On a segment set, `minimal_seqs` contains concatenated logical sequence
+/// numbers rather than segment-local sequence numbers.
 ///
 /// # Errors
 ///
 /// Returns an error if reading any candidate frame fails.
-pub fn bisect_panic_cause(
-    reader: &MmapLedgerReader,
+pub fn bisect_panic_cause<R: LedgerFrameSource>(
+    reader: &R,
     max_inventory: i64,
 ) -> Result<BisectionReport, LedgerError> {
     let total = reader.committed_seq();

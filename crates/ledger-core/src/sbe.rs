@@ -39,6 +39,18 @@ pub struct SbeFixedPayload {
     pub aux_b: i32,
 }
 
+impl SbeFixedPayload {
+    /// Instrument identifier for `MarketDataIncrementalRefresh` frames.
+    ///
+    /// This is the existing `aux_a` wire slot at payload offset 24; its meaning
+    /// remains template-specific for other message types.
+    #[inline]
+    #[must_use]
+    pub const fn instrument_id(&self) -> i32 {
+        self.aux_a
+    }
+}
+
 /// Exact 64-byte L1 cache-line aligned ledger frame mapped directly on disk & RAM.
 #[repr(C, align(64))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

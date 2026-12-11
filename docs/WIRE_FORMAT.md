@@ -55,10 +55,12 @@ Every record fits in a single 64-byte L1 cache line (`size_of::<LedgerFrame>() =
 | `45` | 1 | `payload.action_or_type` | `u8` | Update action (`2 = Delete`), `ExecType` (`1/2 = Fill`), etc. |
 | `46` | 2 | `payload.venue_id` | `u16` (LE) | Venue identifier |
 | `48` | 8 | `payload.ref_id` | `u64` (LE) | Exchange timestamp / `clOrdId` / trigger sequence |
-| `56` | 4 | `payload.aux_a` | `i32` (LE) | Symbol / leaves qty / state hash high bits |
+| `56` | 4 | `payload.aux_a` | `i32` (LE) | Instrument ID for template `46`; template-specific for other messages |
 | `60` | 4 | `payload.aux_b` | `i32` (LE) | Level / strategy / latency / state hash low bits |
 
 Canonical XML definition lives in [`schemas/hft_ledger_sbe.xml`](../schemas/hft_ledger_sbe.xml).
+
+For template `46`, `payload.aux_a` is the schema's `symbolId` field at offset 24. This reuses the existing 32-byte fixed block and does not change the segment format or schema version. The field remains template-specific for other messages.
 
 ---
 
@@ -77,7 +79,7 @@ Bytes **`[16..24]`** (`crc32c`, `frame_flags`, `reserved`) are excluded. Polynom
 
 | `template_id` | Name | Replay State Effect |
 | :--- | :--- | :--- |
-| `46` | `MarketDataIncrementalRefresh` | Updates `bids` (`side=0`) or `asks` (`side=1`); deletes level if `action_or_type == 2` or `qty <= 0`; checks crossed BBO (`best_ask < best_bid`). |
+| `46` | `MarketDataIncrementalRefresh` | Uses `payload.aux_a` as `instrument_id` and `payload.venue_id` as `venue_id`; updates that `(instrument_id, venue_id)` book and checks crossed BBO within that book only. Deletes a level if `action_or_type == 2` or `qty <= 0`. |
 | `99` | `NewOrderSingle` | Recorded on timeline for causal ordering & bisection (`seq_num`, `ingest_ns`). |
 | `100` | `ExecutionReport` | On `action_or_type == 1` or `2` (Partial/Fill), adjusts `net_position` and `cash_mantissa`, then checks `abs(net_position) <= max_inventory`. |
 | `201` | `StrategyPanicEvent` | Immediately marks `ReplayState::panicked = true` with `PanicCode` from `payload.side`. |
@@ -90,3 +92,9 @@ Bytes **`[16..24]`** (`crc32c`, `frame_flags`, `reserved`) are excluded. Polynom
 2. **Writer** executes `write_seq.store(seq, Ordering::Release)` (or publishes `last_seq` once at the end of `append_batch`).
 3. **Readers** execute `committed = write_seq.load(Ordering::Acquire).min(capacity_frames)` and only read frames in `1..=committed`.
 4. Readers always validate `crc32c` on untrusted or active segments before applying state transitions.
+
+## 6. Rolling Segment Sets
+
+`MmapLedgerRotatingWriter` writes numbered files such as `chronos-0001.seg` and `chronos-0002.seg`, rotating at the configured per-segment capacity. It resumes the last partial segment and refuses to overwrite an existing segment. `MmapLedgerSetReader::open_rolling` reads these files in numeric order and exposes one logical 1-based sequence across segment boundaries; replay and ddmin operate on that logical sequence. Segment capacity is fixed per rolling set.
+
+The directory is chosen by the caller. Use a persistent workspace or mounted durable volume rather than an ephemeral directory such as `/tmp`; cloud-container rebuilds still require exporting/replicating files to durable object storage.

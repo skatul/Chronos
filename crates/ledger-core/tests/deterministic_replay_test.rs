@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-use ledger_core::mmap_log::{LedgerError, MmapLedgerReader, MmapLedgerWriter};
+use ledger_core::mmap_log::{
+    LedgerError, MmapLedgerReader, MmapLedgerRotatingWriter, MmapLedgerSetReader, MmapLedgerWriter,
+};
 use ledger_core::replay::{PanicCode, bisect_panic_cause, replay_indices, replay_range};
 use ledger_core::sbe::{SbeFixedPayload, SbeTemplateId};
 use tempfile::NamedTempFile;
@@ -230,4 +232,136 @@ fn test_reader_rejects_truncated_segment_and_oversized_capacity() {
             actual: 64
         })
     ));
+}
+
+#[test]
+fn test_replay_partitions_books_by_instrument_and_venue() {
+    let mut state = ledger_core::replay::ReplayState::default();
+    let frame = |seq, instrument_id, venue_id, side, price| {
+        let mut frame = ledger_core::sbe::LedgerFrame::new(
+            seq,
+            seq,
+            SbeTemplateId::MarketDataIncrementalRefresh,
+            SbeFixedPayload {
+                price_mantissa: price,
+                qty: 100,
+                side,
+                action_or_type: 0,
+                venue_id,
+                ref_id: seq,
+                aux_a: instrument_id,
+                aux_b: 0,
+            },
+            0,
+        );
+        frame.crc32c = frame.compute_crc32c();
+        frame
+    };
+
+    state.step(&frame(1, 1001, 1, 0, 100), 1000);
+    state.step(&frame(2, 2002, 1, 1, 90), 1000);
+    state.step(&frame(3, 1001, 2, 1, 90), 1000);
+    assert!(!state.panicked);
+    assert_eq!(state.books.len(), 3);
+
+    state.step(&frame(4, 1001, 1, 1, 90), 1000);
+    assert!(state.panicked);
+    assert_eq!(state.panic_code, PanicCode::CrossedBookNegativeSpread);
+    assert!(state.panic_reason.contains("instrument 1001 venue 1"));
+}
+
+#[test]
+fn test_rotating_segments_resume_replay_and_ddmin_across_boundaries() {
+    let directory = tempfile::tempdir().expect("segment directory");
+    let payload = |seq, side, price| SbeFixedPayload {
+        price_mantissa: price,
+        qty: 100,
+        side,
+        action_or_type: 0,
+        venue_id: 7,
+        ref_id: seq,
+        aux_a: 42,
+        aux_b: 0,
+    };
+    let make_entry = |seq, side, price| {
+        (
+            1_765_428_600_000_000_000 + seq * 100,
+            SbeTemplateId::MarketDataIncrementalRefresh,
+            payload(seq, side, price),
+            0,
+        )
+    };
+
+    {
+        let mut writer = MmapLedgerRotatingWriter::open(directory.path(), "chronos", 2).unwrap();
+        assert_eq!(
+            writer
+                .append(
+                    1_765_428_600_000_000_100,
+                    SbeTemplateId::MarketDataIncrementalRefresh,
+                    payload(1, 0, 100),
+                    0,
+                )
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            writer
+                .append(
+                    1_765_428_600_000_000_200,
+                    SbeTemplateId::MarketDataIncrementalRefresh,
+                    payload(2, 1, 110),
+                    0,
+                )
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            writer
+                .append(
+                    1_765_428_600_000_000_300,
+                    SbeTemplateId::MarketDataIncrementalRefresh,
+                    payload(3, 1, 90),
+                    0,
+                )
+                .unwrap(),
+            3
+        );
+        writer.flush_sync().unwrap();
+    }
+
+    {
+        let mut writer = MmapLedgerRotatingWriter::open(directory.path(), "chronos", 2).unwrap();
+        assert_eq!(writer.committed_seq(), 3);
+        assert_eq!(
+            writer.current_path(),
+            directory.path().join("chronos-0002.seg")
+        );
+        assert_eq!(
+            writer
+                .append_batch(&[
+                    make_entry(4, 1, 120),
+                    make_entry(5, 0, 80),
+                    make_entry(6, 0, 70),
+                ])
+                .unwrap(),
+            Some((4, 6))
+        );
+        assert_eq!(
+            writer.current_path(),
+            directory.path().join("chronos-0003.seg")
+        );
+        writer.flush_sync().unwrap();
+    }
+
+    let reader = MmapLedgerSetReader::open_rolling(directory.path(), "chronos").unwrap();
+    assert_eq!(reader.committed_seq(), 6);
+    let state = replay_range(&reader, 1, 6, 1000).unwrap();
+    assert!(state.panicked);
+    assert_eq!(state.seq_num, 3);
+    assert!(state.panic_reason.contains("seq #3"));
+
+    let report = bisect_panic_cause(&reader, 1000).unwrap();
+    assert_eq!(report.total_frames, 6);
+    assert_eq!(report.minimal_seqs, vec![1, 3]);
 }

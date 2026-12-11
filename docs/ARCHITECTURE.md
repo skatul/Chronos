@@ -30,7 +30,12 @@ Chronos replaces unstructured PCAP + text logs with a **unified, single-writer, 
 2. **Seeded PRNG Only**: Any randomized jitter/tie-breaking reads from a deterministic ChaCha20 PRNG seeded by `segment_uuid ^ seq_num`.
 3. **Single-Threaded Track Pinning**: Deterministic state machines execute on a pinned core with no background thread mutation.
 4. **CRC32C Hardware Integrity**: Castagnoli CRC32C detects silent NIC/DMA/disk bit-flips prior to state application.
-5. **Canonical FNV-1a State Hashing**: Deterministic replay runs compute an FNV-1a 64-bit state digest across sequence number, net inventory, `PanicCode`, and sorted order-book levels—proving bit-exact equivalence across architectures (`x86_64` and `aarch64`). For multi-frame passes (`replay_range` / `replay_indices`), Chronos evaluates `step_without_hash` in $O(\log M)$ per frame and executes `recompute_hash` once at completion, reducing batch replay complexity from $O(N \cdot M)$ to $O(N \log M + M)$.
+5. **Instrument-Scoped Books**: Market-data `payload.aux_a` is the `instrument_id` (the existing schema `symbolId` slot), paired with `venue_id`. Replay maintains independent books for each pair and never compares BBOs across symbols or venues.
+6. **Canonical FNV-1a State Hashing**: Deterministic replay runs compute an FNV-1a 64-bit state digest across sequence number, net inventory, `PanicCode`, and sorted instrument/venue books—proving bit-exact equivalence across architectures (`x86_64` and `aarch64`). For multi-frame passes (`replay_range` / `replay_indices`), Chronos evaluates `step_without_hash` in $O(\log M)$ per frame and executes `recompute_hash` once at completion, reducing batch replay complexity from $O(N \cdot M)$ to $O(N \log M + M)$.
 
-## 4. Automated Root-Cause Isolation (`ddmin`)
+## 4. Rolling Segment Sets
+
+`MmapLedgerRotatingWriter` creates non-overwriting, capacity-bounded numbered segments and resumes the final partial segment after process restart. `MmapLedgerSetReader` concatenates an ordered set of segments into a logical sequence so replay and ddmin continue across local sequence resets. Storage durability remains the caller's responsibility: configure the rolling writer with a persistent workspace or mounted durable volume and export data when the container filesystem is ephemeral.
+
+## 5. Automated Root-Cause Isolation (`ddmin`)
 When an incident triggers `PanicCode::CrossedBookNegativeSpread`, `InventoryBreach`, `StaleCancelRace`, or `StrategyPanicEvent`, `bisect_panic_cause` executes **delta debugging (`ddmin`)** directly over mapped frames with reusable scratch buffers—typically shrinking millions of frames down to 2–12 causal trigger packets in milliseconds.
