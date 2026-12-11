@@ -12,7 +12,7 @@ authors.workspace = true
 description = "Zero-copy deterministic ReplayCursor client for Chronos."
 
 [dependencies]
-ledger-core = { path = "../../crates/ledger-core" }
+ledger-core = { path = "../../crates/ledger-core", version = "1.0.0" }
 
 [dev-dependencies]
 tempfile = "3.14"

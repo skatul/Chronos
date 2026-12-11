@@ -123,7 +123,7 @@ impl ReplayCursor {
                 return Err(LedgerError::CorruptFrame { seq });
             }
             state.apply_without_hash(frame);
-            if seq % self.checkpoint_stride == 0 {
+            if seq.is_multiple_of(self.checkpoint_stride) {
                 state.recompute_hash();
                 self.checkpoints.insert(seq, state.clone());
             }

@@ -54,5 +54,5 @@ jobs:
           java-version: "21"
       - run: |
           mkdir -p /tmp/java-build
-          javac -d /tmp/java-build clients/java/src/main/java/io/chronos/LedgerReader.java clients/java/src/test/java/io/chronos/LedgerReaderSelfTest.java
-          java -ea -cp /tmp/java-build io.chronos.LedgerReaderSelfTest
+          javac --enable-preview --release 21 -d /tmp/java-build clients/java/src/main/java/io/chronos/LedgerReader.java clients/java/src/test/java/io/chronos/LedgerReaderSelfTest.java
+          java --enable-preview -ea -cp /tmp/java-build io.chronos.LedgerReaderSelfTest

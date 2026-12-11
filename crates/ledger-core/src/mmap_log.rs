@@ -195,8 +195,8 @@ impl MmapLedgerWriter {
         if entries.is_empty() {
             return Ok(None);
         }
-        let batch_len = u64::try_from(entries.len())
-            .map_err(|_| LedgerError::CapacityTooLarge(u64::MAX))?;
+        let batch_len =
+            u64::try_from(entries.len()).map_err(|_| LedgerError::CapacityTooLarge(u64::MAX))?;
         let first_seq = self.next_seq;
         let last_seq = first_seq
             .checked_add(batch_len - 1)

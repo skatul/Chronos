@@ -80,17 +80,21 @@ fn bench_replay_varied_sizes(c: &mut Criterion) {
             });
         });
 
-        group.bench_with_input(BenchmarkId::new("unchecked_slice", count), &count, |b, &n| {
-            b.iter(|| {
-                let mut acc = 0i64;
-                reader
-                    .replay_zero_copy_unchecked(n, |frame| {
-                        acc = acc.wrapping_add(frame.payload.price_mantissa);
-                    })
-                    .expect("zero-copy unchecked replay");
-                black_box(acc)
-            });
-        });
+        group.bench_with_input(
+            BenchmarkId::new("unchecked_slice", count),
+            &count,
+            |b, &n| {
+                b.iter(|| {
+                    let mut acc = 0i64;
+                    reader
+                        .replay_zero_copy_unchecked(n, |frame| {
+                            acc = acc.wrapping_add(frame.payload.price_mantissa);
+                        })
+                        .expect("zero-copy unchecked replay");
+                    black_box(acc)
+                });
+            },
+        );
     }
 
     group.finish();
